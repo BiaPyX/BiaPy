@@ -3528,6 +3528,9 @@ def run_job(
         process = subprocess.Popen(
             command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **detached
         )
+    # Reap it when it ends: otherwise, while this process lives (e.g. the MCP server), it stays a zombie that seems
+    # to be running to anyone checking its pid
+    threading.Thread(target=process.wait, daemon=True).start()
     try:
         create_time = psutil.Process(process.pid).create_time()
     except psutil.Error:  # it already ended
@@ -3577,7 +3580,11 @@ def _resources(process) -> dict:
     """The CPU, RAM and GPU memory used now by ``process`` (a ``psutil.Process``) and the processes it started."""
     import psutil
 
-    processes = [process] + process.children(recursive=True)
+    try:
+        children = process.children(recursive=True)
+    except psutil.Error:  # it ended meanwhile
+        children = []
+    processes = [process] + children
     for p in processes:  # the CPU used is measured from here
         try:
             p.cpu_percent()
