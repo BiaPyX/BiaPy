@@ -33,8 +33,9 @@ super-resolution, self-supervised learning, classification and image to image. E
 
 Usual order:
 1. inspect_image on one image (2D or 3D, channels) and list_workflows to choose the workflow.
-2. create_config to write a configuration adapted to the data (or get_config_template and edit it), or
-   search_bmz_models to start from a pretrained model.
+2. create_config to write a configuration adapted to the data, or list_templates to start from one BiaPy has (some
+   run a pretrained model with no training, e.g. Cellpose-SAM) and get it with get_config_template, or
+   search_bmz_models to find a pretrained model of the BioImage Model Zoo.
 3. plan: it validates the configuration and checks its data (no need to call validate_config or check_data before),
    and says what running it would do and whether the run already exists.
 4. run starts the job in the background and returns at once; follow it with job_status (training epoch, test images,
@@ -75,12 +76,28 @@ def inspect_image(path: str) -> dict:
 
 
 @server.tool()
-def get_config_template(workflow: str, ndim: str, store: Optional[str] = None) -> dict:
+def get_config_template(
+    workflow: Optional[str] = None,
+    ndim: Optional[str] = None,
+    template: Optional[str] = None,
+    store: Optional[str] = None,
+) -> dict:
     """
-    The basic configuration template of a workflow ("2D" or "3D" ndim), to edit. With 'store', it is also written to
-    that YAML file.
+    A configuration template, to edit: the basic one of a workflow ('workflow' and "2D" or "3D" 'ndim'), or any by its
+    'template' name from list_templates. With 'store', it is also written to that YAML file.
     """
-    return run_subcommand("get-config-template", ["--workflow", workflow, "--ndim", ndim, *_flag("--store", store)])
+    args = _flag("--workflow", workflow) + _flag("--ndim", ndim) + _flag("--template", template)
+    return run_subcommand("get-config-template", args + _flag("--store", store))
+
+
+@server.tool(annotations=READ_ONLY)
+def list_templates(workflow: Optional[str] = None, ndim: Optional[str] = None) -> dict:
+    """
+    The configuration templates BiaPy has: the basic one of each workflow and others, some of which run a pretrained
+    model with no training (e.g. Cellpose-SAM for cells and nuclei). Each with its workflow, ndim, whether it trains,
+    architecture and pretrained model. Get one with get_config_template(template=...).
+    """
+    return run_subcommand("list-templates", _flag("--workflow", workflow) + _flag("--ndim", ndim))
 
 
 @server.tool()
@@ -142,13 +159,16 @@ def search_bmz_models(
     nchannels: Optional[int] = None,
     nclasses: Optional[int] = None,
     query: Optional[str] = None,
+    limit: Optional[int] = None,
+    full: bool = False,
 ) -> dict:
     """
     Search the BioImage Model Zoo for pretrained models BiaPy can use, filtered by workflow, dimensions, channels,
-    classes and words in their name or description. Needs internet and may take a minute.
+    classes and words in their name or description. Gives the main fields of each model ('full' for all of them) and
+    at most 'limit' models. Needs internet and may take a minute.
     """
     args = _flag("--workflow", workflow) + _flag("--ndim", ndim) + _flag("--nchannels", nchannels)
-    args += _flag("--nclasses", nclasses) + _flag("--query", query)
+    args += _flag("--nclasses", nclasses) + _flag("--query", query) + _flag("--limit", limit) + _flag("--full", full)
     return run_subcommand("search-bmz-models", args)
 
 

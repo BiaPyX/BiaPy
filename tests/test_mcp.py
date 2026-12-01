@@ -74,10 +74,11 @@ def test_tools():
 
     tools = {t.name: t for t in anyio.run(_server().list_tools)}
     assert set(tools) == {
-        "list_workflows", "inspect_image", "get_config_template", "create_config", "validate_config", "check_data",
-        "search_bmz_models", "plan", "run", "job_status", "stop_job", "inspect_results",
+        "list_workflows", "list_templates", "inspect_image", "get_config_template", "create_config",
+        "validate_config", "check_data", "search_bmz_models", "plan", "run", "job_status", "stop_job",
+        "inspect_results",
     }
-    assert set(tools["get_config_template"].input_schema["required"]) == {"workflow", "ndim"}
+    assert not tools["get_config_template"].input_schema.get("required")
     assert tools["inspect_results"].annotations.read_only_hint
     assert tools["stop_job"].annotations.destructive_hint
 
@@ -87,6 +88,8 @@ def test_tool_same_report_as_subcommand():
     assert _call(server, "list_workflows") == run_subcommand("list-workflows")
     report = _call(server, "get_config_template", workflow="SEMANTIC_SEG", ndim="2D")
     assert report == run_subcommand("get-config-template", ["--workflow", "SEMANTIC_SEG", "--ndim", "2D"])
+    report = _call(server, "list_templates", workflow="INSTANCE_SEG", ndim="2D")
+    assert report == run_subcommand("list-templates", ["--workflow", "INSTANCE_SEG", "--ndim", "2D"])
 
 
 def test_tool_failure(tmp_path):

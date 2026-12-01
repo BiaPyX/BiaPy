@@ -27,8 +27,8 @@ import yaml
 
 # The engine (BiaPy, build_config, validate_config) is imported on first use: importing it loads PyTorch and every workflow,
 # which takes several seconds, and lightweight parts such as biapy.wizard don't need it.
-_LAZY = {"BiaPy": "._biapy", "build_config": "._biapy", "validate_config": "._biapy", "check_data": "._biapy", "check_data_for_workflow": "._biapy", "list_workflows": "._biapy", "inspect_image": "._biapy", "get_config_template": "._biapy", "create_config": "._biapy", "search_bmz_models": "._biapy", "inspect_results": "._biapy", "plan_job": "._biapy", "run_job": "._biapy", "job_status": "._biapy", "stop_job": "._biapy"}
-__all__ = ["BiaPy", "build_config", "validate_config", "check_data", "check_data_for_workflow", "list_workflows", "inspect_image", "get_config_template", "create_config", "search_bmz_models", "inspect_results", "plan_job", "run_job", "job_status", "stop_job", "run_subcommand", "main", "__version__"]
+_LAZY = {"BiaPy": "._biapy", "build_config": "._biapy", "validate_config": "._biapy", "check_data": "._biapy", "check_data_for_workflow": "._biapy", "list_workflows": "._biapy", "inspect_image": "._biapy", "get_config_template": "._biapy", "list_templates": "._biapy", "create_config": "._biapy", "search_bmz_models": "._biapy", "inspect_results": "._biapy", "plan_job": "._biapy", "run_job": "._biapy", "job_status": "._biapy", "stop_job": "._biapy"}
+__all__ = ["BiaPy", "build_config", "validate_config", "check_data", "check_data_for_workflow", "list_workflows", "inspect_image", "get_config_template", "list_templates", "create_config", "search_bmz_models", "inspect_results", "plan_job", "run_job", "job_status", "stop_job", "run_subcommand", "main", "__version__"]
 
 
 def __getattr__(name):
@@ -334,6 +334,7 @@ def _get_config_template_cli(argv):
     Usage::
 
         biapy get-config-template --workflow SEMANTIC_SEG --ndim 2D [--store <yaml>] [--json]
+        biapy get-config-template --template instance_segmentation/2d_cellpose_sam [--store <yaml>] [--json]
 
     Parameters
     ----------
@@ -349,16 +350,26 @@ def _get_config_template_cli(argv):
     2
         Wrong command-line arguments (raised by ``argparse``).
     """
-    parser = _command_parser("get-config-template", "Print or save the basic configuration template of a workflow.")
-    parser.add_argument("--workflow", required=True, help="PROBLEM.TYPE, e.g. SEMANTIC_SEG")
-    parser.add_argument("--ndim", required=True, help="2D or 3D")
+    parser = _command_parser(
+        "get-config-template",
+        "Print or save a configuration template: the basic one of a workflow (--workflow and --ndim), or any by its "
+        "name (--template, see 'biapy list-templates').",
+    )
+    parser.add_argument("--workflow", help="PROBLEM.TYPE, e.g. SEMANTIC_SEG (with --ndim)")
+    parser.add_argument("--ndim", help="2D or 3D (with --workflow)")
+    parser.add_argument("--template", help="Name of a template, e.g. instance_segmentation/2d_cellpose_sam")
     parser.add_argument("--store", help="YAML file to write the template to")
     args = parser.parse_args(argv)
+    if args.template and (args.workflow or args.ndim):
+        parser.error("give --template, or --workflow and --ndim, not both")
+    if not args.template and not (args.workflow and args.ndim):
+        parser.error("give --workflow and --ndim, or --template")
 
     from ._biapy import get_config_template
 
     try:
-        report = _report(config=get_config_template(args.workflow, args.ndim, store_yaml=args.store), stored_in=args.store)
+        config = get_config_template(args.workflow, args.ndim, store_yaml=args.store, template=args.template)
+        report = _report(config=config, stored_in=args.store)
     except ValueError as e:
         report = _report(ok=False, errors=[str(e)], config=None, stored_in=None)
 
@@ -367,6 +378,53 @@ def _get_config_template_cli(argv):
             print(f"OK: template written to {r['stored_in']}")
         else:
             print(yaml.safe_dump(r["config"], default_flow_style=False, sort_keys=False), end="")
+
+    _finish(report, args.json, print_text)
+
+
+def _list_templates_cli(argv):
+    """
+    List from the command line the configuration templates BiaPy has (see :func:`biapy.list_templates`).
+
+    Usage::
+
+        biapy list-templates [--workflow INSTANCE_SEG] [--ndim 2D] [--json]
+
+    Parameters
+    ----------
+    argv : list of str
+        Command-line arguments after ``list-templates``.
+
+    Exit codes
+    ----------
+    0
+        The templates were listed.
+    1
+        Wrong workflow or dimensions.
+    2
+        Wrong command-line arguments (raised by ``argparse``).
+    """
+    parser = _command_parser(
+        "list-templates",
+        "List the configuration templates BiaPy has: the basic one of each workflow and others, some of which run a "
+        "pretrained model with no training (e.g. Cellpose-SAM). Get one with 'biapy get-config-template --template'.",
+    )
+    parser.add_argument("--workflow", default="all", help="PROBLEM.TYPE, e.g. INSTANCE_SEG (default: all)")
+    parser.add_argument("--ndim", default="all", help="2D or 3D (default: all)")
+    args = parser.parse_args(argv)
+
+    from ._biapy import list_templates
+
+    try:
+        report = _report(templates=list_templates(args.workflow, args.ndim))
+    except ValueError as e:
+        report = _report(ok=False, errors=[str(e)], templates=[])
+
+    def print_text(r):
+        for t in r["templates"]:
+            use = "train" if t["trains"] else "inference"
+            pretrained = f", pretrained: {t['pretrained']}" if t["pretrained"] else ""
+            print(f"{t['name']:70s} {t['workflow']} {t['ndim']}, {use}, {t['architecture']}{pretrained}")
 
     _finish(report, args.json, print_text)
 
@@ -437,6 +495,29 @@ def _create_config_cli(argv):
     _finish(report, args.json, print_text)
 
 
+# What search-bmz-models gives of each model unless --full: enough to choose one, as the whole description of every
+# model can be too long for an agent
+_BMZ_DESCRIPTION_LENGTH = 200
+
+
+def _brief_bmz_model(model):
+    """The main fields of a model of :func:`biapy.search_bmz_models`, with its description cut."""
+    description = model["description"]
+    if len(description) > _BMZ_DESCRIPTION_LENGTH:
+        description = description[:_BMZ_DESCRIPTION_LENGTH].rstrip() + "..."
+    return {
+        "id": model["id"],
+        "name": model["name"],
+        "description": description,
+        "tags": model["tags"],
+        "workflow_type": model["workflow_type"],
+        "ndim": model["ndim"],
+        "input_channels": model["opts"].get("DATA.PATCH_SIZE", (None,))[-1],
+        "representation": model["representation"],
+        "url": model["url"],
+    }
+
+
 def _search_bmz_models_cli(argv):
     """
     Search from the command line the BioImage Model Zoo for pretrained models BiaPy can use (see
@@ -445,7 +526,7 @@ def _search_bmz_models_cli(argv):
     Usage::
 
         biapy search-bmz-models [--workflow INSTANCE_SEG] [--ndim 2D] [--nchannels 1] [--nclasses 2]
-                                [--query nuclei] [--json]
+                                [--query nuclei] [--limit N] [--full] [--json]
 
     Parameters
     ----------
@@ -469,13 +550,25 @@ def _search_bmz_models_cli(argv):
     parser.add_argument("--nchannels", default="all", help="Channels of the images, e.g. 1 (default: all)")
     parser.add_argument("--nclasses", default="all", help="Classes of the data (default: all)")
     parser.add_argument("--query", help="Words to find in the model's name, description or tags, e.g. 'nuclei'")
+    parser.add_argument("--limit", type=int, help="Give at most this number of models (default: all)")
+    parser.add_argument("--full", action="store_true", help="Give every field of each model, not only the main ones")
     args = parser.parse_args(argv)
 
     from ._biapy import search_bmz_models
 
     print("Searching the BioImage Model Zoo (it may take a minute)...", file=sys.stderr)
     try:
-        report = _report(models=search_bmz_models(args.workflow, args.ndim, args.nclasses, args.nchannels, args.query))
+        models = search_bmz_models(args.workflow, args.ndim, args.nclasses, args.nchannels, args.query)
+        warnings = []
+        if args.limit is not None and len(models) > args.limit:
+            warnings.append(
+                f"{len(models) - args.limit} more models were found: raise --limit, or narrow the search with "
+                "--query, --nchannels..."
+            )
+            models = models[: args.limit]
+        if not args.full:
+            models = [_brief_bmz_model(m) for m in models]
+        report = _report(warnings=warnings, models=models)
     except Exception as e:
         report = _report(ok=False, errors=[str(e)], models=[])
 
@@ -483,7 +576,7 @@ def _search_bmz_models_cli(argv):
         if not r["models"]:
             print("No compatible models found")
         for m in r["models"]:
-            channels = m["opts"].get("DATA.PATCH_SIZE", ("?",))[-1]
+            channels = m["input_channels"] if "input_channels" in m else m["opts"].get("DATA.PATCH_SIZE", ("?",))[-1]
             print(f"{m['id']:24s} {m['workflow_type']} {m['ndim']}, {channels} channel(s)   {m['name'][:50]}   {m['url']}")
 
     _finish(report, args.json, print_text)
@@ -858,6 +951,7 @@ _SUBCOMMANDS = {
     "list-workflows": _list_workflows_cli,
     "inspect-image": _inspect_image_cli,
     "get-config-template": _get_config_template_cli,
+    "list-templates": _list_templates_cli,
     "create-config": _create_config_cli,
     "search-bmz-models": _search_bmz_models_cli,
     "inspect-results": _inspect_results_cli,
@@ -1002,7 +1096,8 @@ def main():
         "  check-data            check the data of a configuration, or folders for a workflow\n"
         "  list-workflows        list the workflows\n"
         "  inspect-image         describe an image: 2D or 3D, channels\n"
-        "  get-config-template   print or save the basic configuration template of a workflow\n"
+        "  get-config-template   print or save a configuration template: the basic one of a workflow, or one by name\n"
+        "  list-templates        list the configuration templates, some with a pretrained model\n"
         "  create-config         create a configuration adapted to the data, as the wizard does\n"
         "  search-bmz-models     search the BioImage Model Zoo for pretrained models\n"
         "  inspect-results       describe what a job left in its folder: training, test metrics, outputs\n"

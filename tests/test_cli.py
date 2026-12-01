@@ -1,7 +1,7 @@
 """
 Tests of the subcommands of the ``biapy`` command (``validate-config``, ``check-data``, ``list-workflows``,
-``inspect-image``, ``get-config-template``, ``create-config``, ``search-bmz-models``, ``inspect-results``, ``plan``,
-``run``, ``job-status`` and ``stop-job``):
+``inspect-image``, ``get-config-template``, ``list-templates``, ``create-config``, ``search-bmz-models``,
+``inspect-results``, ``plan``, ``run``, ``job-status`` and ``stop-job``):
 their ``--json`` output (``schema_version``, ``ok``, ``errors``, ``warnings`` and ``data``), their text output and their
 exit codes.
 
@@ -23,7 +23,7 @@ import pytest
 import tifffile
 
 from biapy import main
-from biapy._biapy import VALID_WORKFLOWS, validate_config
+from biapy._biapy import TEMPLATE_NAMES, VALID_WORKFLOWS, validate_config
 
 REPORT_KEYS = ["schema_version", "ok", "errors", "warnings", "data"]
 
@@ -173,6 +173,69 @@ def test_get_config_template_wrong_workflow(monkeypatch, capsys):
     assert report["data"]["config"] is None
 
 
+def test_get_config_template_by_name(monkeypatch, capsys, tmp_path):
+    path = tmp_path / "config.yaml"
+    code, report = _run_json(
+        monkeypatch, capsys, "get-config-template", "--template", "instance_segmentation/2d_cellpose_sam",
+        "--store", str(path),
+    )
+    assert code == 0
+    assert report["data"]["config"]["MODEL"]["VIT_PRETRAINED_WEIGHTS"] == "cpsam_v2"
+    assert "Cellpose-SAM" in path.read_text()  # as it is, with its comments
+
+
+def test_get_config_template_wrong_name(monkeypatch, capsys):
+    """Only the templates BiaPy has: no other file can be read."""
+    code, report = _run_json(monkeypatch, capsys, "get-config-template", "--template", "../config")
+    assert code == 1
+    assert "list-templates" in report["errors"][0]
+
+
+@pytest.mark.parametrize(
+    "args", [["--template", "x", "--workflow", "SEMANTIC_SEG"], ["--workflow", "SEMANTIC_SEG"], ["--ndim", "2D"]]
+)
+def test_get_config_template_wrong_arguments(monkeypatch, capsys, args):
+    """--template, or --workflow and --ndim: one of them."""
+    code, _, _ = _run(monkeypatch, capsys, "get-config-template", *args)
+    assert code == 2
+
+
+##################
+# list-templates #
+##################
+def test_list_templates(monkeypatch, capsys):
+    code, report = _run_json(monkeypatch, capsys, "list-templates")
+    assert code == 0
+    templates = {t["name"]: t for t in report["data"]["templates"]}
+    # The basic template of each workflow, the one get-config-template --workflow gives
+    for workflow, folder in TEMPLATE_NAMES.items():
+        for ndim in ("2D", "3D"):
+            template = templates[f"{folder}/{ndim.lower()}_{folder}"]
+            assert template["workflow"] == workflow and template["ndim"] == ndim
+    cellpose = templates["instance_segmentation/2d_cellpose_sam"]
+    assert not cellpose["trains"]
+    assert cellpose["pretrained"] == "cpsam_v2"
+    assert "Cellpose-SAM" in cellpose["description"]
+
+
+def test_list_templates_all_valid(monkeypatch, capsys):
+    """Every template says its workflow and dimensions, so that it is found by them (a new one too)."""
+    _, report = _run_json(monkeypatch, capsys, "list-templates")
+    for template in report["data"]["templates"]:
+        assert template["workflow"] in VALID_WORKFLOWS, template["name"]
+        assert template["ndim"] in ("2D", "3D"), template["name"]
+
+
+def test_list_templates_filter(monkeypatch, capsys):
+    code, report = _run_json(monkeypatch, capsys, "list-templates", "--workflow", "instance_seg", "--ndim", "2D")
+    assert code == 0
+    assert {(t["workflow"], t["ndim"]) for t in report["data"]["templates"]} == {("INSTANCE_SEG", "2D")}
+
+    code, report = _run_json(monkeypatch, capsys, "list-templates", "--workflow", "FOO")
+    assert code == 1
+    assert report["data"]["templates"] == []
+
+
 ###################
 # validate-config #
 ###################
@@ -261,6 +324,43 @@ def test_search_bmz_models_wrong_ndim(monkeypatch, capsys):
     code, report = _run_json(monkeypatch, capsys, "search-bmz-models", "--ndim", "4D")
     assert code == 1
     assert report["data"]["models"] == []
+
+
+def _fake_bmz(monkeypatch, n=3):
+    """Makes the search find ``n`` models, with no internet."""
+    model = {
+        "id": "affable-shark", "nickname": "affable-shark", "nickname_icon": "🦈", "name": "Nuclei model",
+        "description": "x" * 500, "tags": ["nuclei"], "cover": "https://cover", "url": "https://bioimage.io/x",
+        "workflow_type": "INSTANCE_SEG", "ndim": "2D", "opts": {"DATA.PATCH_SIZE": (256, 256, 1)},
+        "channels": ["F", "Gv", "Gh"], "representation": "Flows",
+    }
+    models = [dict(model, id=f"model-{i}") for i in range(n)]
+    monkeypatch.setattr("biapy._biapy.list_compatible_bmz_models", lambda **kwargs: models)
+
+
+def test_search_bmz_models_brief(monkeypatch, capsys):
+    _fake_bmz(monkeypatch)
+    code, report = _run_json(monkeypatch, capsys, "search-bmz-models")
+    assert code == 0
+    model = report["data"]["models"][0]
+    assert "opts" not in model and "cover" not in model
+    assert model["input_channels"] == 1
+    assert len(model["description"]) <= 203  # cut, with "..."
+
+    code, report = _run_json(monkeypatch, capsys, "search-bmz-models", "--full")
+    assert "opts" in report["data"]["models"][0]
+    assert len(report["data"]["models"][0]["description"]) == 500
+
+
+def test_search_bmz_models_limit(monkeypatch, capsys):
+    _fake_bmz(monkeypatch, n=3)
+    code, report = _run_json(monkeypatch, capsys, "search-bmz-models", "--limit", "2")
+    assert code == 0
+    assert len(report["data"]["models"]) == 2
+    assert "1 more models" in report["warnings"][0]
+
+    code, out, _ = _run(monkeypatch, capsys, "search-bmz-models")
+    assert "model-0" in out and "1 channel(s)" in out  # the text, with the brief fields
 
 
 ###################
