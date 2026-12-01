@@ -18,6 +18,7 @@ import sys
 import time
 
 import numpy as np
+import psutil
 import pytest
 import tifffile
 
@@ -725,6 +726,7 @@ def test_run(monkeypatch, capsys, tmp_path):
     code, report = _run_json(monkeypatch, capsys, "run", config, "--result_dir", str(output), "--name", "my_job")
     assert code == 0
     data = report["data"]
+    pid = data["pid"]
     assert data["job"] == "my_job_1"
     assert data["pid"] > 0
     assert "--result_dir" in data["command"]
@@ -741,6 +743,13 @@ def test_run(monkeypatch, capsys, tmp_path):
     code, out, _ = _run(monkeypatch, capsys, "job-status", str(output / "my_job"))
     assert code == 0
     assert "my_job_1: completed" in out
+
+    # It was reaped when it ended: it isn't left a zombie while this process lives, as the MCP server
+    for _ in range(50):
+        if not psutil.pid_exists(pid):
+            break
+        time.sleep(0.1)
+    assert not psutil.pid_exists(pid)
 
 
 def test_run_failed(monkeypatch, capsys, tmp_path):
