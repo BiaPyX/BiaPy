@@ -44,14 +44,14 @@ Check a config without running it: `biapy validate-config my_config.yaml [--no-d
 | `biapy/wizard/` | Logic of the configuration wizard shared by the front-ends (BiaPy-GUI, Fiji plugin): data checks, nnU-Net-like planning and config building. Must import without loading PyTorch |
 | `biapy/citations/` | `references.yaml`: works to cite and the config rules that decide when each applies (written as `CITATIONS.md`/`citations.bib` at the end of `run_job()` and used in BMZ exports) |
 | `biapy/utils/` | Helpers, callbacks and standalone scripts |
-| `biapy/config/templates` | Ready-to-use YAML configs, one folder per workflow (plus `sota_implementations/`, with notebooks). Start here when writing a config |
+| `biapy/config/templates` | Ready-to-use YAML configs, one folder per workflow (plus `sota_implementations/`, with notebooks). Start here when writing a config: `biapy list-templates` lists them |
 | `tests/` | Fast CPU tests and several heavy GPU checks (see "Tests" below) |
 
 The Python API (`BiaPy` class with `train()`, `test()`, `predict()`, `load_workflow_from_model()`,
 `export_model_to_bmz()`; `build_config()`, `validate_config()`) is in `biapy/_biapy.py`, and the CLI
 (`biapy` command and its subcommands: `validate-config`, `check-data`, `list-workflows`, `inspect-image`,
-`get-config-template`, `create-config`, `search-bmz-models`, `inspect-results`, `plan`, `run`, `job-status`,
-`stop-job`) in `biapy/__init__.py`. `biapy/__init__.py` imports the engine
+`get-config-template`, `list-templates`, `create-config`, `search-bmz-models`, `inspect-results`, `plan`, `run`,
+`job-status`, `stop-job`) in `biapy/__init__.py`. `biapy/__init__.py` imports the engine
 lazily: `import biapy` must not load PyTorch, so don't add top-level imports of torch or `biapy._biapy` there.
 
 ## Install

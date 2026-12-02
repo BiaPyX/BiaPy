@@ -2740,21 +2740,30 @@ def inspect_image(path: str) -> dict:
     return report
 
 
-def get_config_template(workflow: str, ndim: str, store_yaml: Optional[str] = None) -> dict:
+def get_config_template(
+    workflow: Optional[str] = None,
+    ndim: Optional[str] = None,
+    store_yaml: Optional[str] = None,
+    template: Optional[str] = None,
+) -> dict:
     """
-    Get the basic configuration template of a workflow, the one in ``biapy/config/templates``.
+    Get a configuration template of ``biapy/config/templates``: the basic one of a workflow (``workflow`` and
+    ``ndim``), or any of them by its name (``template``, from :func:`list_templates`).
 
     Its data paths are placeholders (``/path/to/data``) to replace before running it. To create a configuration
     adapted to some data instead, as the wizard does, see :func:`create_config`.
 
     Parameters
     ----------
-    workflow : str
-        ``PROBLEM.TYPE``, e.g. "SEMANTIC_SEG". One of :data:`VALID_WORKFLOWS`.
-    ndim : str
-        "2D" or "3D".
+    workflow : str, optional
+        ``PROBLEM.TYPE``, e.g. "SEMANTIC_SEG". One of :data:`VALID_WORKFLOWS`. With ``ndim``.
+    ndim : str, optional
+        "2D" or "3D". With ``workflow``.
     store_yaml : str, optional
         Path of a YAML file to write the template to, as it is (with its comments).
+    template : str, optional
+        Name of a template, as :func:`list_templates` gives it, e.g. ``"instance_segmentation/2d_cellpose_sam"``.
+        Instead of ``workflow`` and ``ndim``.
 
     Returns
     -------
@@ -2764,17 +2773,121 @@ def get_config_template(workflow: str, ndim: str, store_yaml: Optional[str] = No
     Raises
     ------
     ValueError
-        If ``workflow`` or ``ndim`` are not valid.
+        If ``workflow`` or ``ndim`` are not valid, if ``template`` doesn't exist, or if neither or both ways of
+        choosing the template are given.
     """
-    workflow, ndim = _check_workflow_and_ndim(workflow, ndim)
+    if template is not None:
+        if workflow is not None or ndim is not None:
+            raise ValueError("Give 'template', or 'workflow' and 'ndim', not both")
+        templates = _template_files()
+        if template not in templates:
+            raise ValueError(
+                f"There is no template '{template}'. See the ones BiaPy has with list_templates() "
+                "('biapy list-templates')"
+            )
+        path = templates[template]
+    else:
+        if workflow is None or ndim is None:
+            raise ValueError("Give 'workflow' and 'ndim', or 'template'")
+        workflow, ndim = _check_workflow_and_ndim(workflow, ndim)
+        name = TEMPLATE_NAMES[workflow]
+        path = files("biapy.config") / "templates" / name / f"{ndim.lower()}_{name}.yaml"
 
-    name = TEMPLATE_NAMES[workflow]
-    text = (files("biapy.config") / "templates" / name / f"{ndim.lower()}_{name}.yaml").read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
     if store_yaml:
         os.makedirs(os.path.dirname(os.path.abspath(store_yaml)), exist_ok=True)
         with open(store_yaml, "w", encoding="utf-8") as f:
             f.write(text)  # as it is, with the template's comments
     return yaml.safe_load(text)
+
+
+def _template_files() -> Dict[str, Path]:
+    """The YAML templates in ``biapy/config/templates``, by name: their path in it without ``.yaml``."""
+    root = Path(str(files("biapy.config") / "templates"))
+    return {path.relative_to(root).with_suffix("").as_posix(): path for path in sorted(root.rglob("*.yaml"))}
+
+
+def _template_pretrained(model: dict) -> Optional[str]:
+    """What the ``MODEL`` part of a template loads already trained (see :func:`list_templates`), or None."""
+    source = str(model.get("SOURCE", "biapy")).lower()
+    if source == "bmz":
+        return (model.get("BMZ") or {}).get("SOURCE_MODEL_ID") or None
+    if source == "torchvision":
+        return model.get("TORCHVISION_MODEL_NAME") or None
+    if model.get("VIT_PRETRAINED_WEIGHTS"):
+        return model["VIT_PRETRAINED_WEIGHTS"]
+    if model.get("LOAD_CHECKPOINT"):
+        return "checkpoint"
+    return None
+
+
+def _template_description(text: str) -> Optional[str]:
+    """The comments at the top of a template (but its ``# BiaPy version`` line), joined, or None."""
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not line.startswith("#"):
+            break
+        if not line.lower().startswith("# biapy version"):
+            lines.append(line.lstrip("#").strip())
+    return " ".join(lines) or None
+
+
+def list_templates(workflow: str = "all", ndim: str = "all") -> List[dict]:
+    """
+    List the configuration templates BiaPy has, in ``biapy/config/templates``: the basic one of each workflow and
+    others, some of which run a pretrained model with no training (e.g. Cellpose-SAM).
+
+    Everything is read from each template, so new templates are listed with no change here.
+
+    Parameters
+    ----------
+    workflow : str, optional
+        Only those of this ``PROBLEM.TYPE``, e.g. "INSTANCE_SEG", or "all".
+    ndim : str, optional
+        Only those of "2D" or "3D", or "all".
+
+    Returns
+    -------
+    list of dict
+        One for each template, sorted by name:
+
+        * ``name``: what :func:`get_config_template` takes as ``template``, e.g.
+          ``"instance_segmentation/2d_cellpose_sam"``.
+        * ``workflow`` and ``ndim``: its ``PROBLEM.TYPE`` and ``PROBLEM.NDIM``.
+        * ``trains``: whether it trains a model (``TRAIN.ENABLE``); if not, it only predicts.
+        * ``architecture``: its ``MODEL.ARCHITECTURE``.
+        * ``pretrained``: what it loads already trained, or None: the weights of a ViT (e.g. ``"cpsam_v2"``,
+          Cellpose-SAM's), a BioImage Model Zoo model (its ID), a torchvision model, or ``"checkpoint"`` (a
+          checkpoint file of yours, ``PATHS.CHECKPOINT_FILE``).
+        * ``description``: the comments at its top, or None.
+
+    Raises
+    ------
+    ValueError
+        If ``workflow`` or ``ndim`` are not valid.
+    """
+    workflow, ndim = _check_workflow_and_ndim(workflow, ndim, allow_all=True)
+
+    templates = []
+    for name, path in _template_files().items():
+        text = path.read_text(encoding="utf-8")
+        config = yaml.safe_load(text) or {}
+        problem, model = config.get("PROBLEM") or {}, config.get("MODEL") or {}
+        template = {
+            "name": name,
+            "workflow": problem.get("TYPE"),
+            "ndim": problem.get("NDIM"),
+            "trains": bool((config.get("TRAIN") or {}).get("ENABLE", False)),
+            "architecture": model.get("ARCHITECTURE", "unet"),
+            "pretrained": _template_pretrained(model),
+            "description": _template_description(text),
+        }
+        if workflow in ("ALL", template["workflow"]) and ndim in ("ALL", template["ndim"]):
+            templates.append(template)
+    return templates
 
 
 def search_bmz_models(
