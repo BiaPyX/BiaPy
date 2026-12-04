@@ -846,7 +846,7 @@ def _job_status_cli(argv):
 
     Usage::
 
-        biapy job-status <job_folder> [--run-id 1] [--json]
+        biapy job-status <job_folder> [--run-id 1] [--wait SECONDS] [--json]
 
     Parameters
     ----------
@@ -865,12 +865,19 @@ def _job_status_cli(argv):
     parser = _command_parser("job-status", "Say whether a job is running, where it is and, if it failed, why.")
     parser.add_argument("job_dir", help="Folder of the job: <result_dir>/<name>")
     parser.add_argument("--run-id", type=int, help="Run to describe (default: the one started last)")
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="Wait up to SECONDS for the job to end (completed, failed or stopped) before answering (default: 0)",
+    )
     args = parser.parse_args(argv)
 
     from ._biapy import job_status
 
     try:
-        report = _report(**job_status(args.job_dir, args.run_id))
+        report = _report(**job_status(args.job_dir, args.run_id, args.wait))
     except FileNotFoundError as e:
         keys = ["job", "run_id", "state", "pid", "progress", "resources", "error", "output"]
         report = _report(ok=False, errors=[str(e)], **dict.fromkeys(keys))
@@ -886,7 +893,10 @@ def _job_status_cli(argv):
             values = ", ".join(f"{k}={v:.4g}" for k, v in p["last"].items() if k != "epoch" and isinstance(v, float))
             print(f"Last epoch:  {values}")
         if p["test_images"] is not None:
-            print(f"Test:        {p['test_images']} images processed")
+            total = f" of {p['test_total']}" if p["test_total"] else ""
+            speed = f" ({p['seconds_per_image']} s per image" if p["seconds_per_image"] else ""
+            left = f", about {p['test_remaining_seconds'] / 60:.0f} min left" if p["test_remaining_seconds"] else ""
+            print(f"Test:        {p['test_images']}{total} images processed{speed}{left}{')' if speed else ''}")
         res = r["resources"]
         if res:
             gpu = f", GPU memory {res['gpu_memory_mb']} MB" if res["gpu_memory_mb"] else ""

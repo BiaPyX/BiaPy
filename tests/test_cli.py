@@ -838,6 +838,7 @@ def test_run(monkeypatch, capsys, tmp_path):
     assert data["progress"]["epoch"] == 1 and data["progress"]["epochs"] == 2
     assert data["progress"]["elapsed"] == "1.0s" and data["progress"]["estimated_total"] == "2.0s"
     assert data["progress"]["test_images"] == 1
+    assert data["progress"]["test_total"] == 6
     assert data["error"] is None
 
     code, out, _ = _run(monkeypatch, capsys, "job-status", str(output / "my_job"))
@@ -882,6 +883,46 @@ def test_stop_job(monkeypatch, capsys, tmp_path):
     assert code == 0
     assert not report["data"]["was_running"]
     assert report["warnings"]
+
+
+def test_job_status_wait(monkeypatch, capsys, tmp_path):
+    """With --wait, job-status answers when the job ends: one call."""
+    monkeypatch.setattr("biapy._biapy._WAIT_INTERVAL", 0.2)
+    config = _plan_config(monkeypatch, capsys, tmp_path)
+    _fake_biapy(monkeypatch, tmp_path)
+    _, report = _run_json(monkeypatch, capsys, "run", config, "--result_dir", str(tmp_path / "output"))
+    code, report = _run_json(monkeypatch, capsys, "job-status", report["data"]["job_dir"], "--wait", "60")
+    assert code == 0
+    assert report["data"]["state"] == "completed"
+
+
+def test_job_status_wait_timeout(monkeypatch, capsys, tmp_path):
+    """The job doesn't end in time: job-status answers after --wait seconds, with the job still running."""
+    monkeypatch.setattr("biapy._biapy._WAIT_INTERVAL", 0.2)
+    config = _plan_config(monkeypatch, capsys, tmp_path)
+    _fake_biapy(monkeypatch, tmp_path, "slow")
+    _, report = _run_json(monkeypatch, capsys, "run", config, "--result_dir", str(tmp_path / "output"))
+    job_dir = report["data"]["job_dir"]
+    _wait(monkeypatch, capsys, job_dir, until=("training",))
+
+    start = time.monotonic()
+    code, report = _run_json(monkeypatch, capsys, "job-status", job_dir, "--wait", "1")
+    assert code == 0
+    assert report["data"]["state"] == "training"
+    assert 1 <= time.monotonic() - start < 10
+    _run_json(monkeypatch, capsys, "stop-job", job_dir)
+
+
+def test_progress_test_time():
+    """The time per test image and the time left, from the times BiaPy prints."""
+    from biapy._biapy import _progress
+
+    text = "#   LOAD TEST DATA   #\n" + "".join(f"[10:0{i}:00.000000] Processing image: {i}.tif\n" for i in range(3))
+    progress = _progress(text, test_total=10)
+    assert progress["test_images"] == 3
+    assert progress["seconds_per_image"] == 60
+    assert progress["test_remaining_seconds"] == 8 * 60
+    assert _progress(text)["test_remaining_seconds"] is None  # total unknown
 
 
 def test_run_existing_run(monkeypatch, capsys, tmp_path):
