@@ -39,7 +39,7 @@ Usual order:
 3. plan: it validates the configuration and checks its data (no need to call validate_config or check_data before),
    and says what running it would do and whether the run already exists.
 4. run starts the job in the background and returns at once; follow it with job_status (training epoch, test images,
-   errors) and stop it with stop_job.
+   errors; 'wait' to wait for it to end) and stop it with stop_job.
 5. inspect_results when it ends: metrics, statistics of the predictions and warnings about what is plainly wrong.
 
 For a job that already exists, start with inspect_results (or job_status while it runs). validate_config and
@@ -209,12 +209,14 @@ def run(
 
 
 @server.tool(annotations=READ_ONLY)
-def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
+def job_status(job_dir: str, run_id: Optional[int] = None, wait: Optional[float] = None) -> dict:
     """
-    Whether a job is running, where it is (training epoch and estimated time, test images) and, if it failed, its
-    error. 'job_dir' is '<result_dir>/<name>'.
+    Whether a job is running, where it is (training epoch and estimated time, test images of the total and estimated
+    time left) and, if it failed, its error. 'job_dir' is '<result_dir>/<name>'. To wait for a job to end, give
+    'wait' (seconds, at most 600; call it again to keep waiting): it answers as soon as the job ends, or after that
+    time if it still runs. Better than calling it again and again.
     """
-    return run_subcommand("job-status", [job_dir, *_flag("--run-id", run_id)])
+    return run_subcommand("job-status", [job_dir, *_flag("--run-id", run_id), *_flag("--wait", wait)])
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))

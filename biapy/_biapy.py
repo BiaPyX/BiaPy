@@ -3648,6 +3648,8 @@ def run_job(
         create_time = psutil.Process(process.pid).create_time()
     except psutil.Error:  # it already ended
         create_time = None
+    # How many test images there are (plan counted them), to tell how far the test is
+    test_images = (plan["data"].get("DATA.TEST.PATH") or {}).get("n_files") if plan["phases"]["test"] else None
     _write_state(
         state_file,
         {
@@ -3658,13 +3660,14 @@ def run_job(
             "output": output,
             "started": datetime.datetime.now().isoformat(timespec="seconds"),
             "stopped_by_user": False,
+            "test_images": test_images,
         },
     )
     result.update(ok=True, pid=process.pid, command=command, output=output)
     return result
 
 
-def _progress(text: str) -> dict:
+def _progress(text: str, test_total: Optional[int] = None) -> dict:
     """
     Where a job is, from what BiaPy printed (``text``): the same lines BiaPy-GUI follows.
 
@@ -3674,11 +3677,25 @@ def _progress(text: str) -> dict:
     * ``elapsed`` and ``estimated_total``: the training time so far and the estimated total, as BiaPy prints them
       after each epoch (``[Time] <epoch> <elapsed>/<estimated total>``, e.g. ``"38.8m"`` and ``"21.7h"``).
     * ``test_images``: the test images processed so far (not printed in classification).
+    * ``test_total``: the test images, if known (``test_total`` given); ``seconds_per_image`` that the test takes,
+      from the times BiaPy prints with each image; and ``test_remaining_seconds``, the estimated time it needs to
+      end. None while not known.
     """
     epochs = re.findall(r"~~~ Epoch (\d+)/(\d+) ~~~", text)
     times = re.findall(r"\[Time\] \S+ (\S+)/(\S+)", text)
     test_start = text.rfind("#   LOAD TEST DATA   #")
     test_images = text.count("Processing image", test_start) if test_start >= 0 else None
+    # BiaPy prints the time of each line: the time between the first and the last image started, per image
+    seconds_per_image = None
+    if test_start >= 0:
+        image_times = re.findall(r"\[(\d+):(\d+):([\d.]+)\] Processing image", text[test_start:])
+        starts = [int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in image_times]
+        if len(starts) > 1:
+            # The clock goes back to 0 at midnight
+            seconds_per_image = round(((starts[-1] - starts[0]) % 86400) / (len(starts) - 1), 1)
+    remaining = None
+    if test_total and test_images and seconds_per_image:
+        remaining = round(max(test_total - test_images + 1, 0) * seconds_per_image)
     return {
         "phase": "test" if test_start >= 0 else "train" if epochs else None,
         "epoch": int(epochs[-1][0]) if epochs else None,
@@ -3686,6 +3703,9 @@ def _progress(text: str) -> dict:
         "elapsed": times[-1][0] if times else None,
         "estimated_total": times[-1][1] if times else None,
         "test_images": test_images,
+        "test_total": test_total,
+        "seconds_per_image": seconds_per_image,
+        "test_remaining_seconds": remaining,
     }
 
 
@@ -3725,7 +3745,12 @@ def _resources(process) -> dict:
     return {"cpu_percent": round(cpu, 1), "ram_bytes": ram, "gpu_memory_mb": gpu_memory}
 
 
-def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
+# States of a job that is running, and how often job_status checks it while it waits for it to end
+_RUNNING_STATES = ("starting", "training", "testing")
+_WAIT_INTERVAL = 5
+
+
+def job_status(job_dir: str, run_id: Optional[int] = None, wait: float = 0) -> dict:
     """
     Say whether a BiaPy job is running, where it is (training epoch, test images) and, if it failed, why.
 
@@ -3738,6 +3763,10 @@ def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
         Folder of the job, ``<result_dir>/<name>``.
     run_id : int, optional
         Run to describe. By default, the one launched last with :func:`run_job`, or else the one run last.
+    wait : float, optional
+        Seconds to wait, at most, for the job to end (``completed``, ``failed`` or ``stopped``) before answering. It
+        answers as soon as it ends, or after ``wait`` seconds with the job still running. 0 (default): at once. It
+        doesn't wait for a job in state ``unknown`` (not launched with :func:`run_job`).
 
     Returns
     -------
@@ -3748,8 +3777,8 @@ def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
           after. ``"unknown"`` for a job not launched with :func:`run_job` that didn't finish: it may be running or
           have stopped.
         * ``pid``: its process, or None if it is not running.
-        * ``progress``: where it is, from what it printed (see :func:`_progress`), and the values of its ``last``
-          epoch, as in :func:`inspect_results`.
+        * ``progress``: where it is, from what it printed (see :func:`_progress`; in the test, also the time per
+          image and the time left), and the values of its ``last`` epoch, as in :func:`inspect_results`.
         * ``resources``: ``cpu_percent``, ``ram_bytes`` and ``gpu_memory_mb`` it uses now, or None if it is not
           running.
         * ``error``: if it failed, the end of what it printed (the error), or None.
@@ -3761,6 +3790,17 @@ def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
     FileNotFoundError
         If ``job_dir`` is not a folder, or it holds no run (or not ``run_id``).
     """
+    deadline = time.monotonic() + wait
+    status = _job_status_now(job_dir, run_id)
+    while status["state"] in _RUNNING_STATES and time.monotonic() < deadline:
+        time.sleep(max(0, min(_WAIT_INTERVAL, deadline - time.monotonic())))
+        # The same run: another one may be started meanwhile
+        status = _job_status_now(job_dir, status["run_id"])
+    return status
+
+
+def _job_status_now(job_dir: str, run_id: Optional[int] = None) -> dict:
+    """What :func:`job_status` says of a job now, without waiting."""
     job_dir = os.path.abspath(job_dir)
     if not os.path.isdir(job_dir):
         raise FileNotFoundError(f"Job folder not found: {job_dir}")
@@ -3788,9 +3828,10 @@ def job_status(job_dir: str, run_id: Optional[int] = None) -> dict:
     if os.path.isfile(text_file):
         with open(text_file, encoding="utf-8", errors="replace") as f:
             text = f.read()
-    progress = _progress(text)
+    progress = _progress(text, state.get("test_images") if state else None)
     if results and (results["config"] or {}).get("workflow") == "CLASSIFICATION":
-        progress["test_images"] = None  # it doesn't print the images it processes
+        # it doesn't print the images it processes
+        progress.update(test_images=None, seconds_per_image=None, test_remaining_seconds=None)
     training = results["training"] if results else None
     progress["last"] = training["last"] if training else None
 
