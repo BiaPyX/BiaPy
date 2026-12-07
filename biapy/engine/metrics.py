@@ -22,7 +22,7 @@ import torch.nn.functional as F
 import torch.nn as nn
 from torchvision import transforms
 from torchvision.models import vgg16, VGG16_Weights
-from typing import Callable, Optional, List, Set, Tuple, Dict, Union
+from typing import Callable, Optional, List, Sequence, Set, Tuple, Dict, Union
 
 from biapy.engine.swt_loss import SWTLoss
 
@@ -820,6 +820,13 @@ class detection_loss:
         
         device : Torch device, optional
             Using device. Most commonly "cpu" or "cuda" for GPU, but also potentially "mps".
+
+        weight : float, optional
+            Weight of the per-channel losses ('CE' of ``LOSS.WEIGHTS``).
+
+        extra_losses : list of (float, callable), optional
+            ``(weight, loss_fn)`` terms added to the per-channel losses, called as ``loss_fn(y_pred, y_true)``
+            (e.g. 'CLDICE').
         """
         if separated_class_channel:
             if class_rebalance == "manual" and not class_weights:
@@ -1620,6 +1627,8 @@ class instance_segmentation_loss:
         class_weights: List[float] = [],
         ignore_index: int = -1,
         device = None,
+        weight: float = 1.0,
+        extra_losses: List[Tuple[float, Callable]] = [],
     ):
         """
         Initialize the custom loss that mixed BCE and MSE depending on the ``out_channels`` variable.
@@ -1670,6 +1679,13 @@ class instance_segmentation_loss:
         
         device : Torch device, optional
             Using device. Most commonly "cpu" or "cuda" for GPU, but also potentially "mps".
+
+        weight : float, optional
+            Weight of the per-channel losses ('CE' of ``LOSS.WEIGHTS``).
+
+        extra_losses : list of (float, callable), optional
+            ``(weight, loss_fn)`` terms added to the per-channel losses, called as ``loss_fn(y_pred, y_true)``
+            (e.g. 'CLDICE').
         """
         if separated_class_channel:
             if class_rebalance == "manual" and not class_weights:
@@ -1693,6 +1709,8 @@ class instance_segmentation_loss:
         self.ignore_values = True if ignore_index != -1 else False
         self.losses_to_use = losses_to_use
         self.device = device if device is not None else torch.device("cpu")
+        self.weight = weight
+        self.extra_losses = extra_losses
 
         if self.class_rebalance == "manual":
             self.class_weights = torch.tensor(class_weights, device=device, dtype=torch.float32)
@@ -1948,6 +1966,9 @@ class instance_segmentation_loss:
             denom = mask.sum().clamp_min(1.0)
             loss += self.channel_weights[-1] * (loss_tensor.sum() / denom)
 
+        loss = self.weight * loss
+        for w, fn in self.extra_losses:
+            loss = loss + w * fn(y_pred, y_true)
         return loss
 
 def detection_metrics(
@@ -3630,28 +3651,25 @@ class WeightedBCEAffinityLoss(nn.Module):
         return (loss * weight).sum() / weight.sum().clamp_min(1.0)
 
 
-def _soft_erode(img: torch.Tensor) -> torch.Tensor:
-    """Morphological soft erosion (min-pool via ``-max_pool(-img)``), 2D or 3D."""
-    if img.dim() == 4:
-        p1 = -F.max_pool2d(-img, (3, 1), stride=1, padding=(1, 0))
-        p2 = -F.max_pool2d(-img, (1, 3), stride=1, padding=(0, 1))
-        return torch.min(p1, p2)
-    else:
-        p1 = -F.max_pool3d(-img, (3, 1, 1), stride=1, padding=(1, 0, 0))
-        p2 = -F.max_pool3d(-img, (1, 3, 1), stride=1, padding=(0, 1, 0))
-        p3 = -F.max_pool3d(-img, (1, 1, 3), stride=1, padding=(0, 0, 1))
-        return torch.min(torch.min(p1, p2), p3)
+def _soft_erode(img: torch.Tensor, kernel_size: Sequence[int]) -> torch.Tensor:
+    """Soft erosion: min of 1D min-pools along each axis whose ``kernel_size`` is > 1, 2D or 3D."""
+    pool = F.max_pool2d if img.dim() == 4 else F.max_pool3d
+    out = img
+    for ax, k in enumerate(kernel_size):
+        if k > 1:
+            size = [1] * len(kernel_size)
+            size[ax] = k
+            out = torch.min(out, -pool(-img, tuple(size), stride=1, padding=tuple(s // 2 for s in size)))
+    return out
 
 
-def _soft_dilate(img: torch.Tensor) -> torch.Tensor:
-    """Morphological soft dilation (max-pool), 2D or 3D."""
-    if img.dim() == 4:
-        return F.max_pool2d(img, (3, 3), stride=1, padding=1)
-    else:
-        return F.max_pool3d(img, (3, 3, 3), stride=1, padding=1)
+def _soft_dilate(img: torch.Tensor, kernel_size: Sequence[int]) -> torch.Tensor:
+    """Soft dilation (max-pool with ``kernel_size``), 2D or 3D."""
+    pool = F.max_pool2d if img.dim() == 4 else F.max_pool3d
+    return pool(img, tuple(kernel_size), stride=1, padding=tuple(k // 2 for k in kernel_size))
 
 
-def _soft_skeletonize(img: torch.Tensor, iters: int = 5) -> torch.Tensor:
+def _soft_skeletonize(img: torch.Tensor, iters: int = 5, kernel_size: Optional[Sequence[int]] = None) -> torch.Tensor:
     """
     Iterative soft skeletonization (Shit et al., clDice), 2D or 3D.
 
@@ -3663,16 +3681,21 @@ def _soft_skeletonize(img: torch.Tensor, iters: int = 5) -> torch.Tensor:
     iters : int, optional
         Number of soft-erosion iterations.
 
+    kernel_size : sequence of int, optional
+        Odd pooling size per spatial axis, ``(y, x)`` or ``(z, y, x)``. Default: 3 per axis. A 1 in z gives
+        per-slice skeletons (anisotropic data).
+
     Returns
     -------
     skel : torch.Tensor
         Soft skeleton, same shape as ``img``.
     """
-    img1 = _soft_dilate(_soft_erode(img))
+    k = tuple(kernel_size) if kernel_size else (3,) * (img.dim() - 2)
+    img1 = _soft_dilate(_soft_erode(img, k), k)
     skel = F.relu(img - img1)
     for _ in range(iters):
-        img = _soft_erode(img)
-        img1 = _soft_dilate(_soft_erode(img))
+        img = _soft_erode(img, k)
+        img1 = _soft_dilate(_soft_erode(img, k), k)
         delta = F.relu(img - img1)
         skel = skel + F.relu(delta - skel * delta)
     return skel
@@ -3701,6 +3724,8 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         component_weight: float = 1.0,
         ignore_index: Optional[int] = None,
         semantic: bool = False,
+        kernel_size: Optional[Sequence[int]] = None,
+        channels: Optional[List[int]] = None,
     ):
         """
         Initialize the clDice + spurious-component-penalty loss.
@@ -3726,6 +3751,13 @@ class CLDiceComponentPenaltyLoss(nn.Module):
 
         semantic : bool, optional
             Take semantic segmentation logits and a class mask ``(B, 1, ...)`` instead of affinities.
+
+        kernel_size : sequence of int, optional
+            Soft-skeleton pooling size per spatial axis (see :func:`_soft_skeletonize`).
+
+        channels : list of int, optional
+            Take these channels of the logits and of the target as independent binary maps (sigmoid), e.g. the
+            'P' channel of INSTANCE_SEG. Overrides ``semantic``.
         """
         super().__init__()
         self.ignore_index = ignore_index
@@ -3734,6 +3766,8 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         self.threshold = threshold
         self.component_weight = component_weight
         self.semantic = semantic
+        self.kernel_size = kernel_size
+        self.channels = channels
 
     def _membrane_prob(self, affinity_prob: torch.Tensor) -> torch.Tensor:
         """Derive a single-channel membrane probability from multi-channel affinity probabilities."""
@@ -3785,12 +3819,17 @@ class CLDiceComponentPenaltyLoss(nn.Module):
             return deep_supervision_loss(self, pred_logits, target)
         if isinstance(pred_logits, dict):
             pred_logits = pred_logits["pred"]
+        if self.channels is not None:
+            pred_logits, target = pred_logits[:, self.channels], target[:, self.channels]
 
         if self.ignore_index is not None:
             ignored = target == self.ignore_index
             valid = (~ignored.any(dim=1, keepdim=True)).to(pred_logits.dtype)
             target = target.masked_fill(ignored, 0)
-        if not self.semantic:
+        if self.channels is not None:
+            membrane_pred = torch.sigmoid(pred_logits)
+            membrane_true = target.to(pred_logits.dtype)
+        elif not self.semantic:
             membrane_pred = self._membrane_prob(torch.sigmoid(pred_logits))
             membrane_true = self._membrane_prob(target.float())
         elif pred_logits.shape[1] == 1:
@@ -3804,8 +3843,8 @@ class CLDiceComponentPenaltyLoss(nn.Module):
             membrane_pred = membrane_pred * valid
             membrane_true = membrane_true * valid
 
-        skel_pred = _soft_skeletonize(membrane_pred, self.cl_iters)
-        skel_true = _soft_skeletonize(membrane_true, self.cl_iters)
+        skel_pred = _soft_skeletonize(membrane_pred, self.cl_iters, self.kernel_size)
+        skel_true = _soft_skeletonize(membrane_true, self.cl_iters, self.kernel_size)
 
         tprec = (torch.sum(skel_pred * membrane_true) + self.smooth) / (torch.sum(skel_pred) + self.smooth)
         tsens = (torch.sum(skel_true * membrane_pred) + self.smooth) / (torch.sum(skel_true) + self.smooth)

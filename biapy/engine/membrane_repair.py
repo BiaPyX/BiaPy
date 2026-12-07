@@ -5,8 +5,8 @@ Membrane repair (PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR): instance segmentation fr
 post-processing) whose model input is ``DERIVED_CHANNELS``, computed from the on-disk ``SOURCE_CHANNELS`` after the
 membrane corruption augmentors (``Membrane2D/3DRepairDataGenerator``) or, at test time, in ``process_test_sample``.
 ``DATA.PATCH_SIZE`` keeps ``len(SOURCE_CHANNELS)``; the derived width is only shown to the model builder and the
-test-time patching. On top of INSTANCE_SEG it adds the affinity losses (``LOSS.TYPE`` 'BCE'/'MALIS'/'CLDICE'/'SVOX')
-and the SKOOTS target (``LOSS.TYPE`` ['SKOOTS'], ``INSTANCE_CREATION_PROCESS`` 'skoots').
+test-time patching. On top of INSTANCE_SEG it adds the affinity losses for DATA_CHANNELS ['A'] (``LOSS.TYPE``
+'BCE'/'MALIS'/'CLDICE'/'SVOX') and the SKOOTS target (``LOSS.TYPE`` ['SKOOTS'], ``INSTANCE_CREATION_PROCESS`` 'skoots').
 """
 from typing import Optional, Tuple
 
@@ -99,17 +99,17 @@ class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
 
     def define_metrics(self):
         """
-        INSTANCE_SEG's per-channel losses when ``LOSS.TYPE`` is empty, the SKOOTS loss for ['SKOOTS'], else the
-        affinity composite of 'BCE'/'MALIS'/'CLDICE'/'SVOX' weighted by ``LOSS.WEIGHTS`` (a term with weight 0 is
-        not built, so MALIS's and the supervoxel loss's CPU cost is avoided when ablated off).
+        The SKOOTS loss for ['SKOOTS'], the affinity composite of 'BCE'/'MALIS'/'CLDICE'/'SVOX' weighted by
+        ``LOSS.WEIGHTS`` for DATA_CHANNELS ['A'] (a term with weight 0 is not built, so MALIS's and the supervoxel
+        loss's CPU cost is avoided when ablated off), else INSTANCE_SEG's.
         """
         names = [str(n).upper() for n in self.cfg.LOSS.TYPE]
-        if not names:
-            return super().define_metrics()
+        inst = self.cfg.PROBLEM.INSTANCE_SEG
         if names == ["SKOOTS"]:
             return self._define_skoots_metrics()
+        if not names or [ch for ch in inst.DATA_CHANNELS if ch != "I"] != ["A"]:
+            return super().define_metrics()
 
-        inst = self.cfg.PROBLEM.INSTANCE_SEG
         by_name = dict(zip(names, list(self.cfg.LOSS.WEIGHTS)))
         ignore_index = self.cfg.LOSS.IGNORE_INDEX if self.cfg.LOSS.IGNORE_INDEX != -1 else None
         weighted_sub_losses = []
@@ -125,7 +125,12 @@ class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
             weighted_sub_losses.append((by_name["MALIS"], MalisLoss(offsets=offsets, ignore_index=ignore_index)))
         if by_name.get("CLDICE", 0.0) > 0:
             weighted_sub_losses.append(
-                (by_name["CLDICE"], CLDiceComponentPenaltyLoss(ignore_index=ignore_index).to(self.device))
+                (
+                    by_name["CLDICE"],
+                    CLDiceComponentPenaltyLoss(
+                        ignore_index=ignore_index, kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE
+                    ).to(self.device),
+                )
             )
         if by_name.get("SVOX", 0.0) > 0:
             weighted_sub_losses.append((by_name["SVOX"], SupervoxelLoss(ignore_index=ignore_index).to(self.device)))
@@ -183,8 +188,8 @@ class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
         self.test_metric_names = list(self.test_metrics[0].names)
 
     def loss_description(self) -> str:
-        """``LOSS.TYPE``'s terms when set, else INSTANCE_SEG's per-channel losses."""
-        if self.cfg.LOSS.TYPE:
+        """The affinity ``LOSS.TYPE`` terms for DATA_CHANNELS ['A'], else INSTANCE_SEG's."""
+        if self.cfg.LOSS.TYPE and [ch for ch in self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if ch != "I"] == ["A"]:
             return Base_Workflow.loss_description(self)
         return super().loss_description()
 

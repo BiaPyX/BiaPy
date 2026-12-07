@@ -1470,14 +1470,22 @@ def check_configuration(cfg, jobname, check_data_paths=True):
                 "PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.SKOOTS.FG_TH/SKELETON_TH must be in [0, 1]"
             )
             assert _mrsk.N_STEPS >= 1, "PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.SKOOTS.N_STEPS must be >= 1"
-        elif loss:
-            assert _mr_targets == ["A"] and set(loss) <= {"BCE", "MALIS", "CLDICE", "SVOX"}, (
-                "With PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR, LOSS.TYPE must be empty (per-channel losses), ['SKOOTS'], or "
-                f"only 'BCE'/'MALIS'/'CLDICE'/'SVOX' with DATA_CHANNELS ['A'], got {loss} with {_mr_targets}"
+        elif loss and _mr_targets == ["A"]:
+            assert set(loss) <= {"BCE", "MALIS", "CLDICE", "SVOX"}, (
+                "With PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR and DATA_CHANNELS ['A'], LOSS.TYPE must be empty "
+                f"(per-channel losses) or only 'BCE'/'MALIS'/'CLDICE'/'SVOX', got {loss}"
             )
             assert any(w > 0 for w in weights), "'LOSS.WEIGHTS' must have at least one positive entry"
         else:
             assert not _skoots, "The SKOOTS DATA_CHANNELS need LOSS.TYPE ['SKOOTS']"
+            _check_instance_seg_loss(cfg, loss, opts)
+    elif cfg.PROBLEM.TYPE == "INSTANCE_SEG":
+        loss = [str(n).upper() for n in cfg.LOSS.TYPE]
+        weights = list(cfg.LOSS.WEIGHTS)
+        assert len(loss) == len(weights), (
+            f"'LOSS.TYPE' and 'LOSS.WEIGHTS' must have the same length, got {len(loss)} vs {len(weights)}"
+        )
+        _check_instance_seg_loss(cfg, loss, opts)
     elif cfg.PROBLEM.TYPE in [
         "SUPER_RESOLUTION",
         "SELF_SUPERVISED",
@@ -1515,6 +1523,12 @@ def check_configuration(cfg, jobname, check_data_paths=True):
         assert loss == ["CE"], "LOSS.TYPE must be ['CE'] for CLASSIFICATION"
     opts.extend(["LOSS.TYPE", loss])
     opts.extend(["LOSS.WEIGHTS", weights])
+    _cl_ndim = 3 if cfg.PROBLEM.NDIM == "3D" else 2
+    _cl_kernel = list(cfg.LOSS.CLDICE.KERNEL_SIZE) or [3] * _cl_ndim
+    assert len(_cl_kernel) == _cl_ndim and all(int(k) == k and k >= 1 and k % 2 == 1 for k in _cl_kernel), (
+        f"LOSS.CLDICE.KERNEL_SIZE must be {_cl_ndim} odd positive ints, got {_cl_kernel}"
+    )
+    opts.extend(["LOSS.CLDICE.KERNEL_SIZE", [int(k) for k in _cl_kernel]])
 
     if cfg.LOSS.IGNORE_INDEX != -1 and not check_value(cfg.LOSS.IGNORE_INDEX, (0, 255)):
         raise ValueError("If 'LOSS.IGNORE_INDEX' is set it needs to be a value in [0,255] range")
@@ -3999,6 +4013,24 @@ def check_configuration(cfg, jobname, check_data_paths=True):
 def _is_cellpose_dino_weights(weights: str) -> bool:
     """Whether 'MODEL.VIT_PRETRAINED_WEIGHTS' names a Cellpose-DINO checkpoint ("cpdino", "cpdino-vitb" or a copy)."""
     return weights != "" and os.path.basename(weights).startswith("cpdino")
+
+
+def _check_instance_seg_loss(cfg, loss: List[str], opts: list) -> None:
+    """INSTANCE_SEG's LOSS.TYPE: empty or 'CE' (per-channel losses), optionally plus 'CLDICE'."""
+    if not loss:
+        return
+    assert "CE" in loss and set(loss) <= {"CE", "CLDICE"} and len(set(loss)) == len(loss), (
+        f"LOSS.TYPE for INSTANCE_SEG must be empty or ['CE'], optionally plus 'CLDICE', got {loss}"
+    )
+    channels = list(cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS)
+    assert "E_offset" not in channels, "LOSS.TYPE must be empty with the EmbedSeg channels"
+    if "CLDICE" in loss:
+        binary = [c for c in channels if c in ("F", "B", "P", "C", "T", "M")]
+        cl_channels = list(cfg.LOSS.CLDICE.CHANNELS) or binary
+        assert cl_channels and set(cl_channels) <= set(binary), (
+            f"LOSS.CLDICE.CHANNELS must be binary DATA_CHANNELS {binary}, got {cl_channels}"
+        )
+        opts.extend(["LOSS.CLDICE.CHANNELS", cl_channels])
 
 
 def _assert_bool(d, k, ctx):

@@ -2185,7 +2185,8 @@ class Config:
         #   * Semantic segmentation: "CE" (default), "DICE", or ["DICE", "CE"] together (fused
         #     CE+Dice, not decomposed). "CLDICE" (soft clDice over the foreground classes) can be added
         #     to any of them, e.g. ["DICE", "CE", "CLDICE"] with weights [1, 1, 0.5].
-        #   * Instance segmentation: set via PROBLEM.INSTANCE_SEG.DATA_CHANNELS(_LOSSES).
+        #   * Instance segmentation: empty or ["CE"] -> per-channel losses (PROBLEM.INSTANCE_SEG.DATA_CHANNELS_LOSSES),
+        #     optionally plus "CLDICE" on the binary channels in LOSS.CLDICE.CHANNELS, e.g. ["CE", "CLDICE"] with [1, 0.5].
         #   * Detection: always CE. Classification: always "CE".
         #   * Continuous-image (DENOISING, SUPER_RESOLUTION, SELF_SUPERVISED, IMAGE_TO_IMAGE):
         #     "MAE" (default), "MSE", "PCC", "CHARBONNIER", "VGG", "LPIPS", "SSIM", "LAPLACIAN",
@@ -2193,7 +2194,7 @@ class Config:
         #     supports a single ["MSE"] or ["BCE"]/["HINGE"], never a multi-term mix.
         #   * IMAGE_TO_IMAGE/DENOISING also accept "BCE" or "HINGE" (adversarial term, mutually
         #     exclusive, needs a discriminator; knobs under LOSS.GAN below).
-        #   * INSTANCE_SEG with PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE: empty (per-channel losses), "BCE", "MALIS",
+        #   * INSTANCE_SEG with PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE: as instance segmentation, but "BCE", "MALIS",
         #     "CLDICE", "SVOX" for DATA_CHANNELS ['A'] (at least one positive weight), or ["SKOOTS"] for the SKOOTS and
         #     'F', 'P'(, 'C') targets (LOSS.SKOOTS).
         _C.LOSS.TYPE = []
@@ -2211,6 +2212,15 @@ class Config:
         # be ignored in the loss computation but in the metrics, e.g. IoU. In membrane repair it marks ignored voxels in the
         # membrane channel: they are excluded from its normalization, fed as 0 and the affinities between two of them ignored.
         _C.LOSS.IGNORE_INDEX = -1
+
+        # "CLDICE" loss options.
+        _C.LOSS.CLDICE = CN()
+        # INSTANCE_SEG: DATA_CHANNELS the clDice is computed on, binary ones only ('F', 'B', 'P', 'C', 'T', 'M').
+        # Empty: all of them.
+        _C.LOSS.CLDICE.CHANNELS = []
+        # Odd soft-skeleton pooling size per axis ((z,) y, x). Use 1 in z for anisotropic 3D data (per-slice
+        # skeletons). Empty: 3 per axis.
+        _C.LOSS.CLDICE.KERNEL_SIZE = []
 
         # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
         # 6.1 Contrastive learning definitions

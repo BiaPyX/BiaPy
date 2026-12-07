@@ -235,7 +235,12 @@ class Semantic_Segmentation_Workflow(Base_Workflow):
             )
         if cldice_w > 0:
             ignore_index = None if self.cfg.LOSS.IGNORE_INDEX == -1 else self.cfg.LOSS.IGNORE_INDEX
-            cldice = CLDiceComponentPenaltyLoss(component_weight=0.0, ignore_index=ignore_index, semantic=True)
+            cldice = CLDiceComponentPenaltyLoss(
+                component_weight=0.0,
+                ignore_index=ignore_index,
+                semantic=True,
+                kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE,
+            )
             semantic_loss = WeightedCompositeLoss([(1.0, semantic_loss), (cldice_w, cldice)])
 
         if self.cfg.LOSS.CONTRAST.ENABLE: 

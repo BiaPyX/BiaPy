@@ -56,6 +56,7 @@ from biapy.engine.metrics import (
     detection_metrics,
     ContrastCELoss,
     SpatialEmbLoss,
+    CLDiceComponentPenaltyLoss,
 )
 from biapy.data.ome_zarr import open_array, resolve_axes, ngff_axes_order
 from biapy.engine.base_workflow import Base_Workflow
@@ -546,7 +547,20 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                 grid_size=grid_size,
             )
         else:
+            loss_weights = dict(zip([str(n).upper() for n in self.cfg.LOSS.TYPE], self.cfg.LOSS.WEIGHTS))
+            extra_losses = []
+            if loss_weights.get("CLDICE", 0.0) > 0:
+                channels = [c for c in self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if c not in ("We", "I")]
+                cldice = CLDiceComponentPenaltyLoss(
+                    component_weight=0.0,
+                    ignore_index=None if self.cfg.LOSS.IGNORE_INDEX == -1 else self.cfg.LOSS.IGNORE_INDEX,
+                    kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE,
+                    channels=[channels.index(c) for c in self.cfg.LOSS.CLDICE.CHANNELS],
+                )
+                extra_losses.append((loss_weights["CLDICE"], cldice))
             instance_loss = instance_segmentation_loss(
+                weight=loss_weights.get("CE", 1.0),
+                extra_losses=extra_losses,
                 channel_weights = self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNEL_WEIGHTS,
                 class_rebalance_within_channels=self.cfg.PROBLEM.INSTANCE_SEG.CLASS_REBALANCE_WITHIN_CHANNELS,
                 separated_class_channel=self.separated_class_channel,
@@ -581,8 +595,13 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         losses = list(self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_LOSSES)
         if len(losses) != len(channels):
             return super().loss_description()
-        return " + ".join("{} ({})".format(str(l).upper(), c) for c, l in zip(channels, losses)) + (
-            " + contrastive" if self.cfg.LOSS.CONTRAST.ENABLE else "")
+        desc = " + ".join("{} ({})".format(str(l).upper(), c) for c, l in zip(channels, losses))
+        loss_weights = dict(zip([str(n).upper() for n in self.cfg.LOSS.TYPE], self.cfg.LOSS.WEIGHTS))
+        if loss_weights.get("CLDICE", 0.0) > 0:
+            desc = "{} x ({}) + {} x clDice ({})".format(
+                loss_weights.get("CE", 1.0), desc, loss_weights["CLDICE"], ", ".join(self.cfg.LOSS.CLDICE.CHANNELS)
+            )
+        return desc + (" + contrastive" if self.cfg.LOSS.CONTRAST.ENABLE else "")
 
     def metric_calculation(
         self,
