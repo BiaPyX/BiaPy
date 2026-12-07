@@ -104,3 +104,39 @@ def test_detection_metrics_empty_predictions_no_divide_warning():
     assert len(df) == 1
     assert len(df_fp) == 0
     assert not any("divide" in str(w.message).lower() for w in caught)
+
+
+def test_detection_metrics_empty_gt_lists_all_predictions_as_fp():
+    """Empty ground truth with predictions lists every prediction in df_fp."""
+    pred_points = [[1, 2, 3], [4, 5, 6]]
+
+    metrics, df, df_fp = detection_metrics([], pred_points, tolerance=5)
+
+    assert metrics["TP"] == 0
+    assert metrics["FP"] == 2
+    assert metrics["FN"] == 0
+    assert len(df) == 0
+    assert list(df_fp.columns) == ["pred_id", "axis-0", "axis-1", "axis-2", "tag"]
+    assert list(df_fp["pred_id"]) == [1, 2]
+    assert list(df_fp["tag"]) == ["FP", "FP"]
+    assert df_fp[["axis-0", "axis-1", "axis-2"]].values.tolist() == pred_points
+
+
+def test_detection_metrics_empty_gt_keeps_pred_class_in_df_fp():
+    """With class metrics and empty ground truth, df_fp keeps the predicted classes."""
+    metrics, _, df_fp = detection_metrics(
+        [], [[1, 2, 3], [4, 5, 6]], true_classes=[], pred_classes=[2, 1], tolerance=5
+    )
+
+    assert metrics["FP"] == 2
+    assert list(df_fp["pred_class"]) == [2, 1]
+
+
+def test_detection_metrics_empty_gt_and_predictions():
+    """Empty ground truth and predictions give empty dataframes."""
+    metrics, df, df_fp = detection_metrics([], [], tolerance=5)
+
+    assert metrics["TP"] == 0 and metrics["FP"] == 0 and metrics["FN"] == 0
+    assert len(df) == 0
+    assert len(df_fp) == 0
+    assert list(df_fp.columns) == ["pred_id", "axis-0", "axis-1", "axis-2", "tag"]

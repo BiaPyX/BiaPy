@@ -2100,7 +2100,7 @@ def detection_metrics(
     FP = len(fp_preds) - FP_not_considered
 
     # Create two dataframes with the GT and prediction points association made and another one with the FPs
-    df, df_fp = None, None
+    df = None
     df_columns =[
         "gt_id",
         "pred_id",
@@ -2115,21 +2115,33 @@ def detection_metrics(
         "pred_axis-2",
         "pred_class",
     ]
+    # Capture FP coords
+    fp_coords = np.zeros((len(fp_preds), _pred.shape[-1]))
+    pred_fp_class = [-1] * len(fp_preds)
+    for i in range(len(fp_preds)):
+        fp_coords[i] = _pred[fp_preds[i] - 1]
+        if class_metrics:
+            assert pred_classes is not None
+            pred_fp_class[i] = int(pred_classes[fp_preds[i] - 1])
+
+    df_fp = pd.DataFrame(
+        zip(
+            fp_preds,
+            fp_coords[..., 0],
+            fp_coords[..., 1],
+            fp_coords[..., 2],
+            fp_tags,
+            pred_fp_class,
+        ),
+        columns=["pred_id", "axis-0", "axis-1", "axis-2", "tag", "pred_class"],
+    )
+
     if len(_true) > 0:
         _true = np.array(true_points, dtype=np.float32)
         if len(pred_points) > 0:
             _pred = np.array(pred_points, dtype=np.float32)
         else:
             _pred = np.zeros((0, 3), dtype=np.float32)
-
-        # Capture FP coords
-        fp_coords = np.zeros((len(fp_preds), _pred.shape[-1]))
-        pred_fp_class = [-1] * len(fp_preds)
-        for i in range(len(fp_preds)):
-            fp_coords[i] = _pred[fp_preds[i] - 1]
-            if class_metrics:
-                assert pred_classes is not None
-                pred_fp_class[i] = int(pred_classes[fp_preds[i] - 1])
 
         # Capture prediction coords
         pred_coords = np.zeros((len(pred_id_assoc), _pred.shape[-1]), dtype=np.float32)
@@ -2162,17 +2174,6 @@ def detection_metrics(
             ),  # type: ignore
             columns=df_columns,
         )
-        df_fp = pd.DataFrame(
-            zip(
-                fp_preds,
-                fp_coords[..., 0],
-                fp_coords[..., 1],
-                fp_coords[..., 2],
-                fp_tags,
-                pred_fp_class,
-            ),
-            columns=["pred_id", "axis-0", "axis-1", "axis-2", "tag", "pred_class"],
-        )
 
     try:
         precision = TP / (TP + FP)
@@ -2190,8 +2191,7 @@ def detection_metrics(
     if not class_metrics:
         if df is not None:
             df = df.drop(columns=["gt_class", "pred_class"])
-        if df_fp is not None:
-            df_fp = df_fp.drop(columns=["pred_class"])
+        df_fp = df_fp.drop(columns=["pred_class"])
     else:
         if df is not None:
             # Class metrics must be computed only on true detections (TP by distance),
@@ -2270,8 +2270,6 @@ def detection_metrics(
         if "pred_class" in df_columns:
             df_columns.remove("pred_class")
         df = pd.DataFrame(columns=df_columns)
-    if df_fp is None:
-        df_fp = pd.DataFrame(columns=["pred_id", "axis-0", "axis-1", "axis-2", "tag"])
     return r_dict, df, df_fp
 
 
