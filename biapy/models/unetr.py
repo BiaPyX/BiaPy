@@ -235,7 +235,7 @@ class UNETR(ViTEncoderMixin, UNETRDecoderMixin, nn.Module):
         self.ViT_hidd_mult = ViT_hidd_mult
         self.ndim = 3 if len(input_shape) == 4 else 2
 
-        # No final norm, fixed position embedding, 'ln_pre' (identity but for SAM 3)
+        # No final norm, learnable position embedding (as UNETR and timm's ViT), 'ln_pre' (identity but for SAM 3)
         self._build_vit_encoder(
             "unetr",
             input_shape,
@@ -248,7 +248,7 @@ class UNETR(ViTEncoderMixin, UNETRDecoderMixin, nn.Module):
             norm_layer=norm_layer,
             final_norm=False,
             pre_norm=True,
-            trainable_pos_embed=False,
+            trainable_pos_embed=True,
             preset_patch_size=UNETR_PATCH_SIZE.get(vit_model),
         )
         if self.reg_token is not None:
@@ -273,6 +273,8 @@ class UNETR(ViTEncoderMixin, UNETRDecoderMixin, nn.Module):
         )
 
         init_weights(self)
+        if self.pos_embed is not None:
+            nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def forward(self, input) -> Dict | torch.Tensor:
         """

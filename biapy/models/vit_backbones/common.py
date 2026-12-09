@@ -1,6 +1,7 @@
 """Patch embedding, predefined ViT backbones and their blocks, checks and pretrained weight loading."""
 
-from typing import Dict, List, Optional, Sequence, Tuple
+import math
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import torch.nn as nn
 from timm.models.vision_transformer import Block
@@ -17,7 +18,7 @@ class PatchEmbed(nn.Module):
 
     def __init__(
         self,
-        img_size: int = 224,
+        img_size: Union[int, Sequence[int]] = 224,
         patch_size: int = 16,
         in_chans: int = 3,
         ndim: int = 2,
@@ -30,8 +31,11 @@ class PatchEmbed(nn.Module):
         """
         Parameters
         ----------
-        img_size, patch_size, in_chans, ndim, embed_dim : int
-            Input size (square/cubic), token size, input channels, spatial dimensions (2/3) and token channels.
+        img_size : int or Sequence[int]
+            Input size: one value (square/cubic) or one per spatial axis, e.g. ``(z, y, x)``.
+
+        patch_size, in_chans, ndim, embed_dim : int
+            Token size, input channels, spatial dimensions (2/3) and token channels.
 
         stride : int, optional
             Projection stride. ``None`` = ``patch_size`` (non-overlapping).
@@ -52,14 +56,18 @@ class PatchEmbed(nn.Module):
                 f"The token stride ({stride}) must be between 1 and the token size ({patch_size}), and their "
                 "difference must be even so the image can be padded symmetrically"
             )
-        if img_size % stride != 0:
+        sizes = (img_size,) * ndim if isinstance(img_size, int) else tuple(int(s) for s in img_size)
+        if len(sizes) != ndim or any(s % stride != 0 for s in sizes):
             raise ValueError(f"The input size ({img_size}) must be divisible by the token stride ({stride})")
         self.ndim = ndim
         self.img_size = img_size
+        self.img_shape = sizes
         self.patch_size = patch_size
         self.stride = stride
-        self.grid_size = img_size // stride
-        self.num_patches = self.grid_size**ndim
+        # token grid per spatial axis; grid_size is its side when square/cubic
+        self.grid_shape = tuple(s // stride for s in sizes)
+        self.grid_size = self.grid_shape[0] if len(set(self.grid_shape)) == 1 else self.grid_shape
+        self.num_patches = math.prod(self.grid_shape)
         self.flatten = flatten
         self.strict_img_size = strict_img_size
         conv = nn.Conv2d if ndim == 2 else nn.Conv3d
@@ -70,9 +78,8 @@ class PatchEmbed(nn.Module):
     def forward(self, x):
         """Embed ``(B, C, (Z), Y, X)`` images into ``(B, N, embed_dim)`` tokens (or a token map)."""
         if self.strict_img_size:
-            H, W = x.shape[-2:]
-            assert H == self.img_size, f"Input height ({H}) doesn't match model ({self.img_size})."
-            assert W == self.img_size, f"Input width ({W}) doesn't match model ({self.img_size})."
+            shape = tuple(x.shape[-self.ndim :])
+            assert shape == self.img_shape, f"Input size {shape} doesn't match model {self.img_shape}."
         x = self.proj(x)
         if self.flatten:
             x = x.flatten(2).transpose(1, 2)  # NC(Z)YX -> NLC

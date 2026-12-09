@@ -115,7 +115,7 @@ class ViTEncoderMixin:
         self.grad_checkpointing = grad_checkpointing
 
         self.patch_embed = PatchEmbed(
-            img_size=input_shape[0],
+            img_size=tuple(input_shape[:-1]),
             patch_size=patch_size,
             in_chans=input_shape[-1],
             ndim=ndim,
@@ -123,7 +123,7 @@ class ViTEncoderMixin:
             stride=token_stride,
         )
         self.grid_size = self.patch_embed.grid_size
-        grid = (self.grid_size, self.grid_size)
+        grid = self.patch_embed.grid_shape[-2:]
         drop_path = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]
         self.feature_dim = embed_dim
         self.neck = None
@@ -132,7 +132,7 @@ class ViTEncoderMixin:
         if blocks_kind == "cellpose_sam":
             # No class token, grid-shaped position embedding, no final norm, SAM's neck
             self.cls_token = None
-            self.pos_embed = nn.Parameter(torch.zeros(1, self.grid_size, self.grid_size, embed_dim))
+            self.pos_embed = nn.Parameter(torch.zeros(1, *grid, embed_dim))
             self.blocks = build_vit_blocks(
                 blocks_kind, embed_dim, depth, num_heads, mlp_ratio, grid, 0, drop_path=drop_path
             )
@@ -171,7 +171,7 @@ class ViTEncoderMixin:
             )
         print(
             f"{type(self).__name__}'s ViT: {depth} blocks, {patch_size}x{patch_size} tokens with stride "
-            f"{token_stride} ({'x'.join([str(self.grid_size)] * ndim)} token grid), stochastic depth up to "
+            f"{token_stride} ({'x'.join(map(str, self.patch_embed.grid_shape))} token grid), stochastic depth up to "
             f"{drop_path_rate}"
         )
 
@@ -247,11 +247,11 @@ class ViTEncoderMixin:
         if self.neck is None:
             return self.tokens_to_map(self.forward_tokens(x, [self.depth])[0][:, 1:])
 
-        x = self.patch_embed(x).reshape(x.shape[0], self.grid_size, self.grid_size, -1) + self.pos_embed
+        x = self.patch_embed(x).reshape(x.shape[0], *self.patch_embed.grid_shape, -1) + self.pos_embed
         x = self._run_blocks(x, [self.depth])[0]
         return self.neck(x.permute(0, 3, 1, 2))
 
     def tokens_to_map(self, tokens: torch.Tensor) -> torch.Tensor:
         """``(B, N, D)`` patch tokens to a ``(B, D, (d), h, w)`` map."""
         B, N, D = tokens.shape
-        return tokens.transpose(1, 2).reshape(B, D, *([self.grid_size] * self.patch_embed.ndim))
+        return tokens.transpose(1, 2).reshape(B, D, *self.patch_embed.grid_shape)
