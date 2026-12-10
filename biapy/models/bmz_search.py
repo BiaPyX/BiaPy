@@ -80,7 +80,7 @@ def instance_representation_name(channels: List[str], ndim: str) -> str:
 
     for r in REPRESENTATIONS.values():
         ch = list(r["channels"]) + (list(r.get("channels_3d_extra", [])) if ndim == "3D" else [])
-        if ch == list(channels):
+        if sorted(ch) == sorted(channels):  # in any order
             return r.get("name", "")
     return ""
 

@@ -23,6 +23,7 @@ import torch.distributed as dist
 from shutil import copyfile
 import numpy as np
 import importlib
+import importlib.util
 from importlib.resources import files
 from yacs.config import CfgNode as CN
 from typing import (
@@ -62,7 +63,6 @@ from bioimageio.spec.model.v0_5 import (
 from packaging.version import Version
 from bioimageio.spec.common import Sha256
 from bioimageio.spec import save_bioimageio_package
-from bioimageio.spec.utils import load_array
 from bioimageio.spec.dataset.v0_3 import LinkedDataset
 
 import biapy
@@ -83,8 +83,14 @@ from biapy.models.bmz_utils import (
     create_environment_file_for_model,
     create_model_cover,
     get_bmz_model_info,
+    bmz_output_codes,
+    bmz_output_channel_names,
+    cellpose_export_kwargs,
+    cellpose_labels,
+    cellpose_head_reorder,
+    trained_model_test_outputs,
 )
-from biapy.models import adapt_bmz_model_kwargs
+from biapy.models import adapt_bmz_model_kwargs, BMZ_CELLPOSE_CHANNELS, BMZ_CELLPOSE_POSTPROCESSING
 from biapy.config.config import Config, update_dependencies, filter_cfg_to_schema, remove_job_paths
 from biapy.engine.check_configuration import (
     check_configuration,
@@ -1107,14 +1113,6 @@ class BiaPy:
             return produced[output]
         return {n: produced[n] for n in names if n in produced}
 
-    def _bmz_output_channel_names(self, n: int) -> List[str]:
-        """Output channel names of the BMZ export: BiaPy's channel codes in instance segmentation, else 'channel<i>'."""
-        if self.cfg.PROBLEM.TYPE == "INSTANCE_SEG":
-            codes = [c for c in self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if c not in ["I", "We"]]
-            if len(codes) == n and len(set(codes)) == n:
-                return codes
-        return [f"channel{i}" for i in range(n)]
-
     def export_model_to_bmz(
         self,
         building_dir: str,
@@ -1534,6 +1532,33 @@ class BiaPy:
                             "id": "sigmoid",
                         }
                     )
+        # Cellpose flows: add the 'cellpose_flow_dynamics' post-processing, which reads the output as Gv, Gh, F
+        cellpose_kwargs, head_reorder = None, None
+        if not reuse_original_bmz_config and not postprocessing:
+            cellpose_kwargs = cellpose_export_kwargs(self.cfg, getattr(self.workflow, "model_output_channels", []))
+        if cellpose_kwargs is not None and bmz_output_codes(self.cfg) != BMZ_CELLPOSE_CHANNELS:
+            if "collected_sources" in self.workflow.bmz_config and self.workflow.checkpoint_path is not None:
+                checkpoint = load_checkpoint_file(Path(self.workflow.checkpoint_path), map_location="cpu")
+                test_input = bmz_cfg["test_input"] if "test_input" in bmz_cfg else self.workflow.bmz_config["test_input"]
+                x = self.workflow.normalize_bmz_sample(test_input.astype(np.float32))
+                head_reorder = cellpose_head_reorder(
+                    self.workflow.model_without_ddp,
+                    checkpoint["model"] if "model" in checkpoint else checkpoint,
+                    bmz_output_codes(self.cfg),
+                    torch.from_numpy(x).to(self.workflow.device),
+                )
+                del checkpoint
+            if head_reorder is None:
+                cellpose_kwargs = None
+                warnings.warn(
+                    f"Cellpose flows exported raw: 'cellpose_flow_dynamics' reads them as {BMZ_CELLPOSE_CHANNELS} "
+                    f"and the output of this model ({bmz_output_codes(self.cfg)}) could not be reordered"
+                )
+        if cellpose_kwargs is not None:
+            postprocessing = [
+                {"id": BMZ_CELLPOSE_POSTPROCESSING, "kwargs": cellpose_kwargs},
+                {"id": "ensure_dtype", "kwargs": {"dtype": "float32"}},
+            ]
         print("Post-processing: {}".format(postprocessing))
 
         # Save input/output samples
@@ -1573,6 +1598,9 @@ class BiaPy:
             test_output = (
                 self.workflow.bmz_config["test_output"] if "test_output" not in bmz_cfg else bmz_cfg["test_output"]
             )
+            if cellpose_kwargs is not None:
+                codes = bmz_output_codes(self.cfg)
+                test_output = cellpose_labels(test_output[:, [codes.index(c) for c in BMZ_CELLPOSE_CHANNELS]], cellpose_kwargs)
             np.save(test_output_path, test_output)
             # Classification workflow
             if len(test_output.shape) == 2:
@@ -1583,7 +1611,15 @@ class BiaPy:
             else:
                 output_axes = [
                     BatchAxis(size=1),
-                    ChannelAxis(channel_names=[Identifier(n) for n in self._bmz_output_channel_names(test_output.shape[1])]),
+                    ChannelAxis(
+                        channel_names=[
+                            Identifier(n)
+                            for n in (
+                                ["labels"] if cellpose_kwargs is not None
+                                else bmz_output_channel_names(self.cfg, test_output.shape[1])
+                            )
+                        ]
+                    ),
                 ]
                 if self.cfg.PROBLEM.NDIM == "3D":
                     if test_output.shape[test_output.ndim-3] >= 20:
@@ -1761,7 +1797,7 @@ class BiaPy:
             # The weights exported are the trained ones (see below), so the original test output, produced with the
             # original weights, is replaced by BiaPy's prediction over the original test input
             if self.workflow.checkpoint_path is not None:
-                outputs = self._bmz_test_outputs_of_trained_model(inputs, outputs, building_dir)
+                outputs = trained_model_test_outputs(self.workflow, inputs, outputs, building_dir)
 
         # Name of the model
         if not reuse_original_bmz_config:
@@ -1861,7 +1897,7 @@ class BiaPy:
         # (biapy/citations/references.yaml: BiaPy, the architecture, the methods used...) that are not there yet
         citations = []
         if not reuse_original_bmz_config:
-            for cite in bmz_cfg["cite"]:
+            for cite in bmz_cfg.get("cite", []):
                 args = dict(text=cite["text"])
                 if "url" in cite:
                     args["url"] = cite["url"]
@@ -1916,19 +1952,23 @@ class BiaPy:
                 is_3d=self.cfg.PROBLEM.NDIM == "3D", 
                 workflow=workflow,
                 channel_names=(
-                    self._bmz_output_channel_names(cover_gt.shape[-1]) if isinstance(cover_gt, np.ndarray) else None
+                    bmz_output_channel_names(self.cfg, cover_gt.shape[-1]) if isinstance(cover_gt, np.ndarray) else None
                 ),
             )
             covers.append(Path(cover_path))
 
         def _checkpoint_state_dict():
-            """Weights of ``self.workflow.checkpoint_path``, isolating the model's state dict if it is a full checkpoint."""
+            """Weights of ``self.workflow.checkpoint_path``: the model's state dict, permuted as ``head_reorder`` says."""
             state_dict_source = Path(self.workflow.checkpoint_path)
             checkpoint = load_checkpoint_file(state_dict_source, map_location="cpu")
-            if "model" in checkpoint:
+            if "model" in checkpoint or head_reorder is not None:
+                state_dict = checkpoint["model"] if "model" in checkpoint else checkpoint
+                if head_reorder is not None:
+                    keys, perm = head_reorder
+                    state_dict = {**state_dict, **{k: state_dict[k][perm] for k in keys}}
                 state_dict_source = os.path.join(building_dir, "checkpoint.pth")
                 os.makedirs(building_dir, exist_ok=True)
-                torch.save(checkpoint["model"], state_dict_source)
+                torch.save(state_dict, state_dict_source)
             return state_dict_source
 
         # Weights + architecture
@@ -1954,6 +1994,11 @@ class BiaPy:
             arch_file_sha256 = create_file_sha256sum(arch_file_path)
             model_kwargs = self.workflow.model_build_kwargs.copy()
             model_kwargs = adapt_bmz_model_kwargs(model_kwargs, model_to_consume=False)
+            if head_reorder is not None:
+                perm = head_reorder[1]
+                model_kwargs["output_channel_info"] = ["+".join(BMZ_CELLPOSE_CHANNELS)]
+                if len(model_kwargs.get("head_activations") or []) == len(perm):
+                    model_kwargs["head_activations"] = [model_kwargs["head_activations"][i] for i in perm]
 
             pytorch_architecture = ArchitectureFromFileDescr(
                 source=Path(arch_file_path),
@@ -1964,9 +2009,12 @@ class BiaPy:
             state_dict_source = _checkpoint_state_dict()
             state_dict_sha256 = None
 
-            # Only if timm is required we create the env file
-            if any([x for x in self.workflow.bmz_config["all_import_lines"] if "timm" in x]):
-                env_file_path = create_environment_file_for_model(building_dir)
+            # Environment file only if timm (architecture) or cellpose (post-processing) are needed
+            needs_timm = any([x for x in self.workflow.bmz_config["all_import_lines"] if "timm" in x])
+            if needs_timm or cellpose_kwargs is not None:
+                env_file_path = create_environment_file_for_model(
+                    building_dir, timm=needs_timm, cellpose=cellpose_kwargs is not None
+                )
                 env_descriptor = FileDescr_dependencies(
                     source=Path(env_file_path), sha256=Sha256(create_file_sha256sum(env_file_path))
                 )
@@ -1980,6 +2028,17 @@ class BiaPy:
             if self.workflow.checkpoint_path is not None:
                 state_dict_source = _checkpoint_state_dict()
                 state_dict_sha256 = None
+            # And its environment, copied as its source is relative to the original package
+            if original_model_version >= Version("0.5.0"):
+                original_weights = self.workflow.bmz_config["original_bmz_config"].weights.pytorch_state_dict
+                if original_weights is not None and original_weights.dependencies is not None:
+                    env_file_path = os.path.join(building_dir, "environment.yaml")
+                    os.makedirs(building_dir, exist_ok=True)
+                    with open(env_file_path, "wb") as f:
+                        f.write(original_weights.dependencies.get_reader().read())
+                    env_descriptor = FileDescr_dependencies(
+                        source=Path(env_file_path), sha256=Sha256(create_file_sha256sum(env_file_path))
+                    )
 
         # Only exporting in pytorch_state_dict
         pytorch_state_dict = PytorchStateDictWeightsDescr(
@@ -2033,8 +2092,20 @@ class BiaPy:
         # Checking model consistency
         from bioimageio.core import test_model
 
-        summary = test_model(model_descr, absolute_tolerance=1e-3, relative_tolerance=1e-3)
-        summary.display()
+        # 'cellpose_flow_dynamics' needs cellpose, which BiaPy does not install
+        needs_cellpose = any(
+            getattr(step, "id", None) == BMZ_CELLPOSE_POSTPROCESSING
+            for out in model_descr.outputs
+            for step in (getattr(out, "postprocessing", None) or [])
+        )
+        if needs_cellpose and importlib.util.find_spec("cellpose") is None:
+            print(
+                "Skipping test_model(): 'cellpose_flow_dynamics' needs cellpose, not installed. Run "
+                "'bioimageio test <package>.zip' where it is installed"
+            )
+        else:
+            summary = test_model(model_descr, absolute_tolerance=1e-3, relative_tolerance=1e-3)
+            summary.display()
 
         # Saving the model into BMZ format
         model_path = os.path.join(building_dir, model_name + ".zip")
@@ -2044,62 +2115,6 @@ class BiaPy:
         )
 
         print("FINISHED JOB {} !!".format(self.job_identifier))
-
-    def _bmz_test_outputs_of_trained_model(self, inputs: List, outputs: List, building_dir: str) -> List:
-        """
-        Replace the test tensor of ``outputs`` with the prediction of the current (trained) model over the test
-        input of ``inputs``, made as BiaPy makes the BMZ test output. Used when the original BMZ description of a
-        model is reused but its weights were trained afterwards (fine-tuning).
-
-        Parameters
-        ----------
-        inputs : list of InputTensorDescr
-            Input descriptions of the model to export.
-
-        outputs : list of OutputTensorDescr
-            Output descriptions of the model to export.
-
-        building_dir : str
-            Directory where the new test output is saved.
-
-        Returns
-        -------
-        outputs : list of OutputTensorDescr
-            ``outputs`` with the new test tensor.
-        """
-        if len(inputs) != 1 or len(outputs) != 1:
-            raise ValueError(
-                "Exporting a trained BMZ model reusing its original description is only supported for models with "
-                "one input and one output"
-            )
-        torch_axes = ["batch", "channel"] + (["z", "y", "x"] if self.cfg.PROBLEM.NDIM == "3D" else ["y", "x"])
-
-        # Original test input in Torch axes order, adding the batch/channel axes if it has none
-        img = load_array(inputs[0].test_tensor)
-        in_axes = [str(a.id) for a in inputs[0].axes]
-        for axis in torch_axes:
-            if axis not in in_axes:
-                img = np.expand_dims(img, -1)
-                in_axes.append(axis)
-        img = img.transpose([in_axes.index(a) for a in torch_axes])
-
-        # Prediction in the axes order of the output, without the axes it does not have
-        pred = self.workflow.predict_bmz_sample(img)
-        out_axes = [str(a.id) for a in outputs[0].axes]
-        pred = pred.squeeze(tuple(i for i, a in enumerate(torch_axes) if a not in out_axes))
-        kept_axes = [a for a in torch_axes if a in out_axes]
-        pred = pred.transpose([kept_axes.index(a) for a in out_axes])
-
-        original_shape = load_array(outputs[0].test_tensor).shape
-        if pred.shape != original_shape:
-            raise ValueError(
-                f"The prediction of the original BMZ test input has shape {pred.shape} but the original test output "
-                f"{original_shape}, so the test output of the trained model can not be created"
-            )
-        test_output_path = os.path.join(building_dir, "test-output.npy")
-        os.makedirs(building_dir, exist_ok=True)
-        np.save(test_output_path, pred)
-        return [outputs[0].model_copy(update={"test_tensor": FileDescr(source=Path(test_output_path))})]
 
     def citations(self) -> List[Dict[str, Any]]:
         """

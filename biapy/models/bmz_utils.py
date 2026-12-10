@@ -7,17 +7,21 @@ It includes functionalities for:
 - Creating necessary environment files for model deployment (`create_environment_file_for_model`).
 - Generating visual covers for models based on input/output examples (`create_model_cover`).
 - Generating comprehensive documentation files for exported models (`create_model_doc`).
+- Exporting Cellpose-like models with the zoo's 'cellpose_flow_dynamics' post-processing (`cellpose_export_kwargs`,
+  `cellpose_labels`, `cellpose_head_reorder`).
 """
 import os
 import re
+import copy
 import biapy
 import yaml
+import torch
 import numpy as np
-from typing import Any, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from packaging.version import Version
 from skimage.transform import resize
 from numpy.typing import NDArray
-from tempfile import NamedTemporaryFile
+from tempfile import mkdtemp
 from pathlib import Path
 
 from bioimageio.spec.model.v0_4 import ModelDescr as ModelDescr_v0_4
@@ -25,18 +29,20 @@ from bioimageio.spec.model.v0_5 import ModelDescr as ModelDescr_v0_5
 from bioimageio.spec.common import FileSource, Sha256
 from bioimageio.spec.model.v0_5 import (
     ArchitectureFromFileDescr,
+    FileDescr,
     ArchitectureFromLibraryDescr,
 )
-from bioimageio.spec.utils import download
+from bioimageio.spec.utils import download, load_array
 
 from biapy.data.data_manipulation import imwrite, reduce_dtype, extract_patch_within_image
 from biapy.data.dataset import PatchCoords
 from biapy.data.data_3D_manipulation import extract_patch_from_efficient_file
+from biapy.models import BMZ_CELLPOSE_CHANNELS, BMZ_CELLPOSE_POSTPROCESSING
 
 def download_to_local_path(source, sha256=None, suffix=""):
     """
     Download a file from a given source and return the local path to the downloaded file. 
-    The file is saved in a temporary location and will be deleted when the program exits.
+    The file is saved, with its original name, in a temporary folder.
 
     Parameters
     ----------
@@ -56,12 +62,11 @@ def download_to_local_path(source, sha256=None, suffix=""):
     """
 
     r = download(source, sha256=sha256)  # returns a BytesReader
-    # preserve suffix if possible (e.g. ".zip", ".onnx", ...)
-    suf = getattr(r, "suffix", "") or suffix
-
-    with NamedTemporaryFile(delete=False, suffix=suf) as f:
-        f.write(r.read())
-        return Path(f.name)
+    # Original name (e.g. "model.py"), as it is the one a package re-exported with this file gets
+    name = getattr(r, "original_file_name", "") or "file" + (getattr(r, "suffix", "") or suffix)
+    path = Path(mkdtemp()) / name
+    path.write_bytes(r.read())
+    return path
     
 def get_bmz_model_info(
     model: ModelDescr_v0_4 | ModelDescr_v0_5, spec_version: Version = Version("0.4.0")
@@ -129,30 +134,33 @@ def get_bmz_model_info(
     return state_dict_source, state_dict_sha256, pytorch_architecture
 
 
-def create_environment_file_for_model(building_dir):
+def create_environment_file_for_model(building_dir, timm: bool = True, cellpose: bool = False):
     """
-    Create a conda environment file (environment.yaml) with the necessary dependencies to build a model with BiaPy.
+    Create a conda environment file (environment.yaml) with the dependencies of an exported model besides PyTorch.
 
     Parameters
     ----------
     building_dir : str
         Directory to save the environment.yaml file.
 
+    timm : bool, optional
+        Add timm, imported by some architectures.
+
+    cellpose : bool, optional
+        Add cellpose, needed by the 'cellpose_flow_dynamics' post-processing.
+
     Returns
     -------
     env_file : str
         Path to the environment.yaml file created.
     """
+    pip = (["timm==1.0.14"] if timm else []) + ([CELLPOSE_PIP_REQUIREMENT] if cellpose else [])
     env = dict(
         name="biapy",
         dependencies=[
             "python>=3.11",
             "pip",
-            {
-                "pip": [
-                    "timm==1.0.14",
-                ]
-            },
+            {"pip": pip},
         ],
     )
 
@@ -162,6 +170,232 @@ def create_environment_file_for_model(building_dir):
         yaml.dump(env, outfile, default_flow_style=False)
 
     return env_file
+
+
+CELLPOSE_PIP_REQUIREMENT = "cellpose==4.2.1.1"
+
+
+def bmz_output_codes(cfg) -> List[str]:
+    """BiaPy channel codes of the output of an instance segmentation model (``DATA_CHANNELS`` without 'I'/'We')."""
+    return [c for c in cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if c not in ["I", "We"]]
+
+
+def bmz_output_channel_names(cfg, n: int) -> List[str]:
+    """Output channel names of a BMZ export: BiaPy's channel codes in instance segmentation, else 'channel<i>'."""
+    if cfg.PROBLEM.TYPE == "INSTANCE_SEG":
+        codes = bmz_output_codes(cfg)
+        if len(codes) == n and len(set(codes)) == n:
+            return codes
+    return [f"channel{i}" for i in range(n)]
+
+
+def cellpose_min_size(cfg) -> int:
+    """
+    Cellpose's ``min_size`` equivalent to BiaPy's post-processing: the 'npixels' filter of
+    ``TEST.POST_PROCESSING.MEASURE_PROPERTIES.REMOVE_BY_PROPERTIES``, 0 if there is none.
+    """
+    mp = cfg.TEST.POST_PROCESSING.MEASURE_PROPERTIES
+    if not (mp.ENABLE and mp.REMOVE_BY_PROPERTIES.ENABLE):
+        return 0
+    rbp = mp.REMOVE_BY_PROPERTIES
+    for props, values, signs in zip(rbp.PROPS, rbp.VALUES, rbp.SIGNS):
+        if list(props) == ["npixels"] and signs[0] in ["lt", "le"]:
+            return int(values[0]) + (1 if signs[0] == "le" else 0)
+    return 0
+
+
+def cellpose_export_kwargs(cfg, model_output_channels: List[int]) -> Optional[Dict]:
+    """
+    Kwargs of the 'cellpose_flow_dynamics' post-processing to export a model trained in BiaPy with.
+
+    Parameters
+    ----------
+    cfg : YACS configuration
+        Configuration of the model.
+
+    model_output_channels : list of int
+        Channels of each output head of the model.
+
+    Returns
+    -------
+    kwargs : dict or None
+        Kwargs, or ``None`` if the model is not a 2D instance segmentation one that predicts Cellpose's flows and
+        foreground ('Gv', 'Gh', 'F') in one head.
+    """
+    if cfg.PROBLEM.TYPE != "INSTANCE_SEG" or cfg.PROBLEM.NDIM != "2D":
+        return None
+    inst = cfg.PROBLEM.INSTANCE_SEG
+    if sorted(bmz_output_codes(cfg)) != sorted(BMZ_CELLPOSE_CHANNELS) or list(model_output_channels) != [3]:
+        return None
+    if inst.DATA_CHANNELS_EXTRA_OPTS[0].get("Gv", {}).get("gradient_type", "cellpose") != "cellpose":
+        return None
+    return dict(
+        cellprob_threshold=float(inst.CELLPOSE.FG_THRESH),
+        flow_threshold=float(inst.CELLPOSE.FLOW_THRESHOLD),
+        do_3D=False,
+        min_size=cellpose_min_size(cfg),
+        output_dtype="uint32",
+    )
+
+
+def cellpose_labels(raw: NDArray, kwargs: Any) -> NDArray:
+    """
+    Instances of raw Cellpose maps as the 'cellpose_flow_dynamics' post-processing creates them, using BiaPy's decoding
+    and post-processing.
+
+    Parameters
+    ----------
+    raw : 4D Numpy array
+        Raw maps ``(b, 3, y, x)``: 'Gv', 'Gh' and 'F'.
+
+    kwargs : dict or CellposeFlowDynamicsKwargs
+        Kwargs of the post-processing.
+
+    Returns
+    -------
+    labels : 4D Numpy array
+        float32 instances ``(b, 1, y, x)``, 0 = background.
+    """
+    from biapy.data.post_processing.gradient_tracking import cellpose_flows_to_instances, renumber_by_first_appearance
+    from biapy.data.post_processing.post_processing import apply_label_refinement
+
+    kw = kwargs if isinstance(kwargs, dict) else kwargs.model_dump()
+    min_size = int(kw.get("min_size", 15))
+    # As the Cellpose templates: INSTANCE_REFINEMENT ['remove_small_objects', 'fill_holes'] and then
+    # REMOVE_BY_PROPERTIES npixels < min_size
+    operations, values = ["fill_holes"], ["none"]
+    if min_size > 1:
+        operations = ["remove_small_objects", "fill_holes", "remove_small_objects"]
+        values = [min_size - 1, "none", min_size - 1]
+    labels = []
+    for r in raw:
+        lbl = cellpose_flows_to_instances(
+            r.transpose(1, 2, 0),
+            BMZ_CELLPOSE_CHANNELS,
+            fg_channel="F",
+            fg_thresh=float(kw.get("cellprob_threshold", 0.0)),
+            flow_threshold=float(kw.get("flow_threshold", 0.4)),
+        )
+        lbl = apply_label_refinement(lbl[None], False, operations, values)[0]
+        labels.append(renumber_by_first_appearance(lbl) if min_size > 0 else lbl)  # as Cellpose numbers them
+    return np.stack(labels)[:, None].astype(np.float32)
+
+
+def cellpose_head_reorder(
+    model: torch.nn.Module, state_dict: Dict, codes: List[str], x: torch.Tensor
+) -> Optional[Tuple[List[str], List[int]]]:
+    """
+    Reorder the output channels of a model from ``codes`` to 'Gv', 'Gh', 'F', the order 'cellpose_flow_dynamics'
+    reads, by permuting the rows of the last layer of its head.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model, with ``state_dict`` loaded.
+
+    state_dict : dict
+        Weights of the model.
+
+    codes : list of str
+        Current order of the output channels.
+
+    x : torch.Tensor
+        Normalized input, to check that the permuted model gives the output reordered.
+
+    Returns
+    -------
+    reorder : tuple or None
+        ``(keys, perm)``: parameters of ``state_dict`` to permute and the permutation of their first axis. ``None`` if
+        the model can not be reordered that way.
+    """
+    perm = [codes.index(c) for c in BMZ_CELLPOSE_CHANNELS]
+    weights = [
+        k for k, v in state_dict.items()
+        if re.search(r"(^|\.)heads\.0\.(.*\.)?weight$", k) and v.ndim >= 1 and v.shape[0] == len(perm)
+    ]
+    if not weights:
+        return None
+    keys = [weights[-1]]
+    if weights[-1][: -len("weight")] + "bias" in state_dict:
+        keys.append(weights[-1][: -len("weight")] + "bias")
+
+    permuted = copy.deepcopy(model).eval()
+    permuted.load_state_dict({**state_dict, **{k: state_dict[k][perm] for k in keys}})
+    was_training = model.training
+    model.eval()
+    with torch.no_grad():
+        a, b = model(x), permuted(x)
+    model.train(was_training)
+    a = a["pred"] if isinstance(a, dict) else a
+    b = b["pred"] if isinstance(b, dict) else b
+    if a.shape != b.shape or not torch.allclose(b, a[:, perm], rtol=1e-4, atol=1e-5):
+        return None
+    return keys, perm
+
+
+def trained_model_test_outputs(workflow, inputs: List, outputs: List, building_dir: str) -> List:
+    """
+    Replace the test tensor of ``outputs`` with the prediction of the current (trained) model over the test input of
+    ``inputs``. Used when the original BMZ description of a model is reused but its weights were trained afterwards
+    (fine-tuning).
+
+    Parameters
+    ----------
+    workflow : Base_Workflow
+        Workflow with the trained model.
+
+    inputs : list of InputTensorDescr
+        Input descriptions of the model to export.
+
+    outputs : list of OutputTensorDescr
+        Output descriptions of the model to export.
+
+    building_dir : str
+        Directory where the new test output is saved.
+
+    Returns
+    -------
+    outputs : list of OutputTensorDescr
+        ``outputs`` with the new test tensor.
+    """
+    if len(inputs) != 1 or len(outputs) != 1:
+        raise ValueError(
+            "Exporting a trained BMZ model reusing its original description is only supported for models with "
+            "one input and one output"
+        )
+    torch_axes = ["batch", "channel"] + (["z", "y", "x"] if workflow.cfg.PROBLEM.NDIM == "3D" else ["y", "x"])
+
+    # Original test input in Torch axes order, adding the batch/channel axes if it has none
+    img = load_array(inputs[0].test_tensor)
+    in_axes = [str(a.id) for a in inputs[0].axes]
+    for axis in torch_axes:
+        if axis not in in_axes:
+            img = np.expand_dims(img, -1)
+            in_axes.append(axis)
+    img = img.transpose([in_axes.index(a) for a in torch_axes])
+
+    # Prediction in the axes order of the output, without the axes it does not have
+    pred = workflow.predict_bmz_sample(img)
+    # With 'cellpose_flow_dynamics' the output is the instances of the raw maps (Gv, Gh, F)
+    for step in getattr(outputs[0], "postprocessing", None) or []:
+        if getattr(step, "id", None) == BMZ_CELLPOSE_POSTPROCESSING:
+            pred = cellpose_labels(pred, step.kwargs)
+    out_axes = [str(a.id) for a in outputs[0].axes]
+    pred = pred.squeeze(tuple(i for i, a in enumerate(torch_axes) if a not in out_axes))
+    kept_axes = [a for a in torch_axes if a in out_axes]
+    pred = pred.transpose([kept_axes.index(a) for a in out_axes])
+
+    original_shape = load_array(outputs[0].test_tensor).shape
+    if pred.shape != original_shape:
+        raise ValueError(
+            f"The prediction of the original BMZ test input has shape {pred.shape} but the original test output "
+            f"{original_shape}, so the test output of the trained model can not be created"
+        )
+    test_output_path = os.path.join(building_dir, "test-output.npy")
+    os.makedirs(building_dir, exist_ok=True)
+    np.save(test_output_path, pred)
+    return [outputs[0].model_copy(update={"test_tensor": FileDescr(source=Path(test_output_path))})]
+
 
 def extract_BMZ_sample_and_cover(
     img: Any, 

@@ -1,5 +1,5 @@
 import numpy as np
-from scipy.ndimage import map_coordinates, maximum_filter1d, find_objects
+from scipy.ndimage import maximum_filter1d, find_objects
 from skimage.measure import label as cc_label
 from skimage.segmentation import relabel_sequential
 from typing import List, Optional
@@ -122,29 +122,6 @@ def flows_to_cellpose_rgb(dy, dx, dz=None, z_mode="brightness"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _interpolate_flow(flow_components: List[NDArray], positions: NDArray) -> NDArray:
-    """
-    Bilinearly interpolate a multi-component flow field at sub-pixel positions.
-
-    Parameters
-    ----------
-    flow_components : list of ndarray
-        One array per spatial axis, each with shape (Y, X) or (Z, Y, X).
-        Order must be (Gv, Gh) for 2D or (Gz, Gv, Gh) for 3D.
-    positions : (N, ndim) float array
-        Query positions in voxel index space.
-
-    Returns
-    -------
-    (N, ndim) float array of interpolated flow values.
-    """
-    coords = [positions[:, d] for d in range(len(flow_components))]
-    return np.stack(
-        [map_coordinates(f, coords, order=1, mode="nearest") for f in flow_components],
-        axis=1,
-    )
-
-
 def _euler_integrate(
     flow_components: List[NDArray],
     fg_coords: NDArray,
@@ -152,55 +129,63 @@ def _euler_integrate(
     res_per_axis: NDArray,
 ) -> NDArray:
     """
-    Euler-integrate the flow field from each foreground pixel position.
-
-    Flows are passed in already scaled to ``≈ ±1 px`` magnitude (raw network
-    output ``≈ ±5`` divided by 5, background zeroed — identical to Cellpose).
-    Each step displaces a pixel by ``flow / res`` voxels; no additional ``dt``
-    factor is applied.
+    Euler-integrate the flow field from each foreground pixel, as Cellpose's ``dynamics.steps_interp``: positions
+    and flows normalized to [-1, 1] with the image size minus 1 and the flow sampled with ``grid_sample``
+    (``align_corners=False``, zeros outside the image). That samples the flow at ``p * L / (L - 1) - 0.5`` instead of
+    ``p``; it is kept to get Cellpose's final positions.
 
     Parameters
     ----------
     flow_components : list of ndarray
-        Spatial flow components in axis order: (Gv, Gh) for 2D or (Gz, Gv, Gh)
-        for 3D.  Each array has shape (Y, X) or (Z, Y, X).
+        Spatial flow components (already divided by 5) in axis order: (Gv, Gh) for 2D or (Gz, Gv, Gh) for 3D.
+        Each array has shape (Y, X) or (Z, Y, X).
     fg_coords : (N, ndim) int array
         Starting voxel coordinates of every foreground pixel.
     n_steps : int
         Number of integration steps.
     res_per_axis : (ndim,) float array
-        Physical voxel size per axis ``[z, y, x]`` (or ``[y, x]`` for 2D).
-        Used to convert a physical displacement to a pixel displacement.
+        Physical voxel size per axis ``[z, y, x]`` (or ``[y, x]`` for 2D): each step moves ``flow / res`` voxels.
 
     Returns
     -------
     pos : (N, ndim) float array
         Final positions in voxel index space after integration.
     """
-    shape = flow_components[0].shape
+    import torch
+
     ndim = len(flow_components)
     res = np.asarray(res_per_axis, dtype=np.float32)
-
-    pos = fg_coords.astype(np.float32).copy()
+    # grid_sample's axes are reversed: (x, y[, z])
+    pt = torch.zeros((*[1] * ndim, len(fg_coords), ndim), dtype=torch.float32)
+    im = torch.zeros((1, ndim, *flow_components[0].shape), dtype=torch.float32)
+    for n in range(ndim):
+        pt[..., ndim - n - 1] = torch.from_numpy(fg_coords[:, n].astype(np.float32))
+        im[0, ndim - n - 1] = torch.from_numpy((flow_components[n] / res[n]).astype(np.float32))
+    shape = np.array(flow_components[0].shape)[::-1].astype("float") - 1
+    for k in range(ndim):
+        im[:, k] *= 2.0 / shape[k]
+        pt[..., k] /= shape[k]
+    pt *= 2
+    pt -= 1
 
     for _ in range(n_steps):
-        # Bilinear interpolation of each flow component at current positions
-        flow_at = _interpolate_flow(flow_components, pos)          # (N, ndim)
+        dPt = torch.nn.functional.grid_sample(im, pt, align_corners=False)
+        for k in range(ndim):
+            pt[..., k] += dPt[:, k]
+            torch.clamp_(pt[..., k], -1.0, 1.0)
 
-        # Flows are already divided by 5 (≈ ±1 px/step); convert physical step to pixels via resolution.
-        pos = pos + (flow_at / res[np.newaxis, :])
-
-        # Keep positions inside the volume
-        for d in range(ndim):
-            pos[:, d] = np.clip(pos[:, d], 0.0, float(shape[d] - 1))
-
-    return pos
+    pt += 1
+    pt *= 0.5
+    for k in range(ndim):
+        pt[..., k] *= shape[k]
+    return pt.reshape(-1, ndim).flip(-1).numpy()
 
 
 def _cluster_to_instances(
     final_pos: NDArray,
     fg_coords: NDArray,
     shape: tuple,
+    max_size_fraction: float = 0.4,
 ) -> NDArray:
     """
     Build an instance label map using Cellpose's exact histogram-peak + expansion strategy.
@@ -215,9 +200,11 @@ def _cluster_to_instances(
        (2D) or 3×3×3 (3D) neighbourhood growth, keeping only bins where
        **h > 2** (Cellpose hardcoded expansion gate).
     6. Build the histogram label map M; look up each fg pixel's label via its
-       truncated integer convergence position, then relabel sequentially. One
-       peak = one instance (matching Cellpose's ``get_masks``, which does not
-       split pixels sharing a peak by connectivity).
+       truncated integer convergence position. One peak = one instance (matching
+       Cellpose's ``get_masks``, which does not split pixels sharing a peak by
+       connectivity).
+    7. As ``get_masks``, remove the masks larger than ``max_size_fraction`` of the
+       image and number the rest in order of first appearance.
 
     Parameters
     ----------
@@ -227,6 +214,8 @@ def _cluster_to_instances(
         Source foreground pixel voxel coordinates.
     shape : tuple of int
         Spatial shape of the volume.
+    max_size_fraction : float, optional
+        Masks larger than this fraction of the image are removed. Default 0.4, as Cellpose.
 
     Returns
     -------
@@ -308,181 +297,115 @@ def _cluster_to_instances(
     pk_labels = np.zeros(shape, dtype=np.int32)
     pk_labels[tuple(fg_coords[:, d] for d in range(ndim))] = M[bin_idx]
 
-    # 7. Relabel sequentially so instance ids are contiguous. One peak = one instance; we deliberately
-    #    do NOT split pixels sharing a peak by connectivity, matching Cellpose's get_masks.
-    final_labels, _, _ = relabel_sequential(pk_labels)
-    return final_labels.astype(np.int32)
+    # 7. Remove big masks and number the rest in order of first appearance.
+    #    One peak = one instance: pixels sharing a peak are not split by connectivity, as Cellpose's get_masks.
+    sizes = np.bincount(pk_labels.ravel())
+    big = np.nonzero(sizes > pk_labels.size * max_size_fraction)[0]
+    pk_labels[np.isin(pk_labels, big[big > 0])] = 0
+    return renumber_by_first_appearance(pk_labels)
 
 
-def _mask_to_unit_flow(
-    mask: NDArray,
-    resolution: NDArray,
-) -> tuple:
+def renumber_by_first_appearance(labels: NDArray) -> NDArray:
     """
-    Regenerate the unit flow field of a single mask via heat diffusion.
-
-    Reproduces the *same* per-cell diffusion used to build the training targets
-    in :func:`biapy.data.pre_processing.labels_into_channels` (``gradient_type
-    ="cellpose"``): heat is injected at the mask pixel closest to the centroid
-    and diffused with a Moore-neighbourhood average for ``2 * (sum(shape) + 4)``
-    (2D) / ``6 * (sum(shape) + 3)`` (3D) iterations; the normalised gradient of
-    that field (no ``log``) is the flow.  Because the
-    generation matches the ground-truth exactly, a *correct* predicted mask
-    yields a regenerated flow that matches the network flow (error ≈ 0), while a
-    spurious fragment of a larger cell produces a flow pointing at the fragment's
-    own centre — very different from the network flow, giving a large error.
+    Number the instances 1..N in order of first appearance (raster order), as Cellpose's ``fastremap.renumber``.
 
     Parameters
     ----------
-    mask : (y, x) or (z, y, x) bool array
-        Cropped binary mask of a single instance.
-    resolution : (ndim,) float array
-        Physical voxel size per axis, used for an anisotropy-correct gradient.
+    labels : int ndarray
+        Instance label map (0 = background).
 
     Returns
     -------
-    unit_flow : (ndim, N) float array
-        Unit-normalised flow at the mask's foreground pixels, axis order
-        (Gv, Gh) in 2D or (Gz, Gv, Gh) in 3D.
-    coords : tuple of arrays
-        ``np.nonzero(mask)`` in the cropped frame — the pixel order the flow
-        columns correspond to.
+    labels : int32 ndarray
+        Renumbered label map.
     """
-    coords = np.nonzero(mask)
-    centroid = np.array([c.mean() for c in coords])
-    coord_stack = np.stack(coords, axis=1).astype(np.float32)
-    idx = int(np.argmin(np.sum((coord_stack - centroid) ** 2, axis=1)))
-    centers = tuple(int(c[idx]) for c in coords)
-
-    pad = 1
-    heat = np.zeros(tuple(s + 2 * pad for s in mask.shape), dtype=np.float64)
-    p_coords = tuple(c + pad for c in coords)
-    p_center = tuple(c + pad for c in centers)
-    # Same diffusion-step count as the training-target generator (2D: 2*(sum+4), 3D: 6*(sum+3)) so the
-    # flow-error comparison is not biased.
-    if mask.ndim == 3:
-        n_iter = 6 * (int(sum(mask.shape)) + 3)
-    else:
-        n_iter = 2 * (int(sum(mask.shape)) + 4)
-
-    if mask.ndim == 2:
-        y_c, x_c = p_coords
-        ymed, xmed = p_center
-        for _ in range(n_iter):
-            heat[ymed, xmed] += 1.0
-            heat[y_c, x_c] = (1.0 / 9.0) * (
-                heat[y_c, x_c] +
-                heat[y_c - 1, x_c] + heat[y_c + 1, x_c] +
-                heat[y_c, x_c - 1] + heat[y_c, x_c + 1] +
-                heat[y_c - 1, x_c - 1] + heat[y_c - 1, x_c + 1] +
-                heat[y_c + 1, x_c - 1] + heat[y_c + 1, x_c + 1]
-            )
-        # Gradient of the RAW diffusion field (no log), matching the training-target generation; a
-        # log(1+T) would tilt the flow direction at boundary pixels.
-        grads = np.gradient(heat, resolution[0], resolution[1])
-    else:
-        z_c, y_c, x_c = p_coords
-        zmed, ymed, xmed = p_center
-        for _ in range(n_iter):
-            heat[zmed, ymed, xmed] += 1.0
-            neigh = np.zeros(len(z_c), dtype=np.float64)
-            for dz in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        neigh += heat[z_c + dz, y_c + dy, x_c + dx]
-            heat[z_c, y_c, x_c] = neigh / 27.0
-        # Gradient of the RAW diffusion field (no log); see the 2D branch above.
-        grads = np.gradient(heat, resolution[0], resolution[1], resolution[2])
-
-    # Epsilon outside the sqrt and negligible (1e-60), matching the training-target generator: one
-    # inside would floor the magnitude and zero out the small-but-valid gradients at border pixels.
-    mag = np.sqrt(sum(g[p_coords] ** 2 for g in grads)) + 1e-60
-    unit_flow = np.stack([g[p_coords] / mag for g in grads], axis=0)  # (ndim, N)
-    return unit_flow, coords
+    ids, first = np.unique(labels.ravel(), return_index=True)
+    ids, first = ids[ids > 0], first[ids > 0]
+    lut = np.zeros(int(labels.max()) + 1, dtype=np.int32)
+    lut[ids[np.argsort(first)]] = np.arange(1, len(ids) + 1, dtype=np.int32)
+    return lut[labels]
 
 
-def _flow_error(
-    Gv: NDArray,
-    Gh: NDArray,
-    labels: NDArray,
-    Gz: Optional[NDArray] = None,
-    resolution: NDArray = None,
-) -> dict:
+def _masks_to_flows(labels: NDArray) -> NDArray:
     """
-    Per-instance flow error, matching Cellpose ``metrics.flow_error``.
-
-    For every predicted mask the flow field is *regenerated from the mask*
-    (:func:`_mask_to_unit_flow`) and compared, as a mean squared error, against
-    the network-predicted flow at the same pixels.  This is Cellpose's exact
-    quality metric (``dynamics.remove_bad_flow_masks`` → ``metrics.flow_error``)
-    and is the mechanism that removes the spurious fragments produced when a
-    large cell is over-segmented into several instances: each fragment's own
-    diffusion flow disagrees with the network flow (which points to the true
-    cell centre), so its error exceeds the threshold and it is discarded.
-
-    The network flows ``Gv``/``Gh``/``Gz`` are expected already divided by 5
-    (as done in :func:`cellpose_flows_to_instances`), i.e. ≈ unit magnitude, matching the
-    unit ``dP_masks`` regenerated here — the same convention as Cellpose's
-    ``dP_masks - dP_net / 5``.  In 3D the Z term is down-weighted by 0.5, exactly
-    as Cellpose does.
+    Unit flows of 2D masks as Cellpose's ``dynamics.masks_to_flows_gpu``: heat injected at each mask's centre (its
+    pixel closest to the rounded mean) and diffused over all the masks at once, each pixel averaging its 3x3
+    neighbours of the same mask, for twice the largest bounding-box extent; the flow is the normalized central
+    difference of that heat, whose neighbours may belong to another mask.
 
     Parameters
     ----------
-    Gv, Gh : (Y, X) or (Z, Y, X) float arrays
-        Network y / x flow components (already scaled to ≈ ±1).
-    labels : same-shape int array
-        Instance label map (0 = background).
-    Gz : (Z, Y, X) float array, optional
-        Network z flow component (3D only).
-    resolution : (ndim,) float array, optional
-        Physical voxel size per axis.  Defaults to isotropic ``1``.
+    labels : (Y, X) int array
+        Instance label map, labels 1..N (0 = background).
+
+    Returns
+    -------
+    flows : (2, Y, X) float64 array
+        Y and X unit flows (0 outside the masks).
+    """
+    import torch
+
+    flows = np.zeros((2,) + labels.shape)
+    if labels.max() == 0:
+        return flows
+    padded = torch.from_numpy(np.pad(labels.astype(np.int64), 1))
+    y, x = torch.nonzero(padded, as_tuple=True)
+    yxi = [[0, -1, 1, 0, 0, -1, -1, 1, 1], [0, 0, 0, -1, 1, -1, 1, -1, 1]]
+    ny = torch.stack([y + d for d in yxi[0]])
+    nx = torch.stack([x + d for d in yxi[1]])
+    neighbor_labels = padded[ny, nx]
+    isneighbor = neighbor_labels == neighbor_labels[0]
+
+    centers, exts = [], []
+    for i, slc in enumerate(find_objects(labels)):
+        if slc is None:
+            continue
+        yi, xi = np.nonzero(labels[slc] == i + 1)
+        ymean, xmean = int(np.round(yi.sum() / len(yi))), int(np.round(xi.sum() / len(xi)))
+        if not ((yi == ymean) * (xi == xmean)).sum():
+            imin = ((xi - xmean) ** 2 + (yi - ymean) ** 2).argmin()
+            ymean, xmean = yi[imin], xi[imin]
+        centers.append((ymean + slc[0].start + 1) * padded.shape[1] + xmean + slc[1].start + 1)
+        exts.append((slc[0].stop - slc[0].start) + (slc[1].stop - slc[1].start) + 2)
+
+    dtype = torch.float32 if padded.numel() > 4e7 else torch.float64
+    heat = torch.zeros(padded.numel(), dtype=dtype)
+    flat_neighbors = (ny * padded.shape[1] + nx).long()
+    flat_centers = torch.tensor(centers, dtype=torch.long)
+    for _ in range(2 * max(exts)):
+        heat[flat_centers] += 1
+        heat[flat_neighbors[0]] = (heat[flat_neighbors] * isneighbor).sum(dim=0) / flat_neighbors.shape[0]
+
+    grads = heat[flat_neighbors[[2, 1, 4, 3]]]
+    mu = np.stack(((grads[0] - grads[1]).numpy(), (grads[2] - grads[3]).numpy())).astype("float64")
+    mu /= 1e-60 + (mu**2).sum(axis=0) ** 0.5
+    flows[:, y.numpy() - 1, x.numpy() - 1] = mu
+    return flows
+
+
+def _flow_error(Gv: NDArray, Gh: NDArray, labels: NDArray) -> dict:
+    """
+    Per-instance flow error, as Cellpose's ``dynamics.flow_error``: mean squared difference between the flows
+    regenerated from the masks (:func:`_masks_to_flows`) and the network ones. A fragment of an over-segmented cell
+    gets a large error, as its regenerated flow points to its own centre.
+
+    Parameters
+    ----------
+    Gv, Gh : (Y, X) float arrays
+        Network y / x flows, already divided by 5.
+    labels : (Y, X) int array
+        Instance label map, labels 1..N (0 = background).
 
     Returns
     -------
     errors : dict {label_id (int): mean squared flow error (float)}
     """
-    ndim = labels.ndim
-    is_3d = Gz is not None
-    if resolution is None:
-        res = np.ones(ndim, dtype=np.float32)
-    else:
-        res = np.asarray(resolution[-ndim:], dtype=np.float32)
-
-    errors: dict = {}
-    slices = find_objects(labels)
-    for i, slc in enumerate(slices):
-        lab = i + 1
-        if slc is None:
-            continue
-
-        sub = labels[slc] == lab
-
-        # Cells too small to diffuse (1-px wide along any axis) get error 0, never removed.
-        if sub.sum() < 2 or any(s < 2 for s in sub.shape):
-            errors[lab] = 0.0
-            continue
-
-        unit_flow, coords = _mask_to_unit_flow(sub, res)  # (ndim, N), local coords
-
-        # Network flow at the same pixels, same (C-order) ordering as `coords`.
-        if is_3d:
-            net = np.stack(
-                [Gz[slc][sub], Gv[slc][sub], Gh[slc][sub]], axis=0
-            )  # (3, N)
-            err = (
-                0.5 * (unit_flow[0] - net[0]) ** 2
-                + (unit_flow[1] - net[1]) ** 2
-                + (unit_flow[2] - net[2]) ** 2
-            ).mean()
-        else:
-            net = np.stack([Gv[slc][sub], Gh[slc][sub]], axis=0)  # (2, N)
-            err = (
-                (unit_flow[0] - net[0]) ** 2 + (unit_flow[1] - net[1]) ** 2
-            ).mean()
-
-        errors[lab] = float(err)
-
-    return errors
+    err = ((_masks_to_flows(labels) - np.stack([Gv, Gh])) ** 2).sum(axis=0)
+    return {
+        i + 1: float(err[slc][labels[slc] == i + 1].mean())
+        for i, slc in enumerate(find_objects(labels))
+        if slc is not None
+    }
 
 
 def _remove_bad_flow_masks(
@@ -708,7 +631,8 @@ def cellpose_flows_to_instances(
     fg_thresh : float, optional
         Sigmoid-space threshold applied to ``fg_channel``. Default 0.5.
     flow_threshold : float, optional
-        Mean-squared flow error above which an instance is removed; ``<= 0`` skips the check. Default 0.4.
+        Mean-squared flow error above which an instance is removed; ``<= 0`` skips the check. Only in 2D, as
+        Cellpose. Default 0.4.
     n_steps : int, optional
         Ignored; the step count is derived from the diameter. Default 200.
     resolution : list of float, optional
@@ -822,12 +746,12 @@ def cellpose_flows_to_instances(
     print("  Clustering convergence positions ...")
     labels = _cluster_to_instances(final_pos, fg_coords, work_shape)
 
-    # ── 8. Optional flow error check ──────────────────────────────────────
+    # ── 8. Optional flow error check (2D only, as Cellpose) ───────────────
     # Regenerates each mask's flow by diffusion and removes masks whose flow disagrees with the network
     # (over-segmentation fragments).
-    if flow_threshold > 0.0 and int(labels.max()) > 0:
+    if flow_threshold > 0.0 and int(labels.max()) > 0 and not is_3d:
         print(f"  Flow error check (threshold={flow_threshold}) ...")
-        errors = _flow_error(Gv, Gh, labels, Gz, resolution=res)
+        errors = _flow_error(Gv, Gh, labels)
         n_before = int(labels.max())
         labels = _remove_bad_flow_masks(labels, errors, flow_threshold)
         n_removed = n_before - int(labels.max())

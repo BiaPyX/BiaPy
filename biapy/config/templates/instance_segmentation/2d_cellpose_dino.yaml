@@ -9,7 +9,7 @@ PROBLEM:
     TYPE: INSTANCE_SEG
     NDIM: 2D
     INSTANCE_SEG:
-        DATA_CHANNELS: ['F', 'Gv', 'Gh']
+        DATA_CHANNELS: ['Gv', 'Gh', 'F']
         CELLPOSE:
             # No rescaling, as Cellpose-DINO
             DIAMETER: 30.0
@@ -54,8 +54,15 @@ TEST:
     ENABLE: True
     FULL_IMG: False
     POST_PROCESSING:
-        # Cellpose's fill holes + min_size 15
+        # Same as Cellpose: remove masks under 15 px, fill holes and remove masks under 15 px again
         INSTANCE_REFINEMENT:
             ENABLE: True
-            OPERATIONS: ['fill_holes', 'remove_small_objects']
-            VALUES: ['none', 14]
+            OPERATIONS: ['remove_small_objects', 'fill_holes']
+            VALUES: [14, 'none']
+        MEASURE_PROPERTIES:
+            ENABLE: True
+            REMOVE_BY_PROPERTIES:
+                ENABLE: True
+                PROPS: [['npixels']]
+                VALUES: [[15]]
+                SIGNS: [['lt']]

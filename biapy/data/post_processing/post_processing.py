@@ -2962,7 +2962,8 @@ def apply_label_refinement(
 
 def fill_label_holes(lbl_img: NDArray) -> NDArray:
     """
-    Fill small holes in label image.
+    Fill small holes in label image. Instances are filled in label order and a filled hole takes over any instance
+    inside it, as Cellpose's ``fill_holes_and_remove_small_masks``.
     
     Parameters
     ----------
@@ -2979,12 +2980,12 @@ def fill_label_holes(lbl_img: NDArray) -> NDArray:
     def shrink(interior):
         return tuple(slice(int(w[0]),(-1 if w[1] else None)) for w in interior)
     objects = find_objects(lbl_img)
-    lbl_img_filled = np.zeros_like(lbl_img)
+    lbl_img_filled = lbl_img.copy()
     for i,sl in enumerate(objects,1):
         if sl is None: continue
         interior = [(s.start>0,s.stop<sz) for s,sz in zip(sl,lbl_img.shape)]
         shrink_slice = shrink(interior)
-        grown_mask = lbl_img[grow(sl,interior)]==i
+        grown_mask = lbl_img_filled[grow(sl,interior)]==i
         mask_filled = binary_fill_holes(grown_mask)[shrink_slice]
         lbl_img_filled[sl][mask_filled] = i
     return lbl_img_filled

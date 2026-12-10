@@ -45,7 +45,8 @@ REPRESENTATIONS = {
         "name": "Foreground + flows (Cellpose)",
         "description": "Binary mask plus a flow field that points to the center of each instance; pixels "
         "following it to the same center form an instance. Handles irregular shapes.",
-        "channels": ["F", "Gv", "Gh"],
+        # Cellpose's order, the one the zoo's 'cellpose_flow_dynamics' reads
+        "channels": ["Gv", "Gh", "F"],
         "channels_3d_extra": ["Gz"],
         "creation": "gradient-flow",
     },
@@ -226,7 +227,8 @@ def representation_of(channels, extra, ndim):
     """Id of the representation with these BiaPy channels and options, or None."""
     for rid in REPRESENTATIONS:
         ch, ex = representation_to_biapy(rid, ndim)
-        if list(channels) == ch and (dict(extra[0]) if extra else {}) == ex[0]:
+        # In any order, e.g. BiaPy's old Cellpose order F, Gv, Gh
+        if sorted(channels) == sorted(ch) and (dict(extra[0]) if extra else {}) == ex[0]:
             return rid
     return None
 

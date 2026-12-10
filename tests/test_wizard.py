@@ -724,7 +724,10 @@ def test_representations_no_affinities_2d(tmp_path):
 
 
 def test_representation_channels():
-    assert instance_seg.representation_to_biapy("F_G", 3)[0] == ["F", "Gv", "Gh", "Gz"]
+    assert instance_seg.representation_to_biapy("F_G", 3)[0] == ["Gv", "Gh", "F", "Gz"]
+    assert instance_seg.representation_to_biapy("F_G", 2)[0] == ["Gv", "Gh", "F"]
+    # BiaPy's old order is still recognized as Cellpose's representation
+    assert instance_seg.representation_of(["F", "Gv", "Gh"], [{}], 2) == "F_G"
     assert instance_seg.representation_to_biapy("F_S", 2) == (["F", "P"], [{"P": {"type": "skeleton"}}])
     assert instance_seg.representation_of(("F", "P"), ({"P": {"type": "skeleton"}},), 2) == "F_S"
     assert common.output_channels(_inst_cfg(["Db", "R"], "2D")) == 33
@@ -989,7 +992,7 @@ def test_config_instance_seg_representation(tmp_path):
 @pytest.mark.parametrize(
     "representation, augmentor, weights",
     [
-        ("F_G", {"AFFINE_MODE": "constant", "ZOOM_RANGE": "(0.75, 1.25)", "ZOOM_PROB": 1.0}, [1, 0.25, 0.25]),
+        ("F_G", {"AFFINE_MODE": "constant", "ZOOM_RANGE": "(0.75, 1.25)", "ZOOM_PROB": 1.0}, [0.25, 0.25, 1]),
         ("Db_R", {"ROT90": True, "RANDOM_ROT": False, "ZOOM": False}, [1, 0.2]),
         ("F_HV", {"AFFINE_MODE": "reflect", "ZOOM_RANGE": "(0.5, 1.5)", "ZOOM_PROB": 1.0}, [1, 0.25, 0.25]),
         ("F_C", {"AFFINE_MODE": "reflect", "ZOOM": True}, None),

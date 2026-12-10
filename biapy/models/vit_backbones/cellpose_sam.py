@@ -206,7 +206,7 @@ def cellpose_readout_tensors(
     """
     Readout of a Cellpose 4 model (its ``out`` layer: 1x1 conv in Cellpose-SAM, linear in Cellpose-DINO) as
     ``vit_readout``'s ``readout``, plus heads that select its outputs. ``None`` if the model can not hold it: it needs 3
-    readout features, no refinement, the same token stride and heads predicting exactly F, Gv and Gh.
+    readout features, no refinement, the same token stride and heads predicting exactly Gv, Gh and F (in any order).
     """
     targets = [[CELLPOSE_OUTPUTS.get(ch, -1) for ch in info.split("+")] for info in getattr(model, "output_channel_info", [])]
     weight = out_weight.reshape(out_weight.shape[0], -1)
@@ -219,7 +219,7 @@ def cellpose_readout_tensors(
         if verbose:
             print(
                 "    - only the encoder is loaded (the readout needs 'MODEL.VIT_READOUT.FEATURES' = 3, 'REFINE_LAYERS' "
-                "= 0, 8x8 token stride and DATA_CHANNELS 'F', 'Gv', 'Gh')"
+                "= 0, 8x8 token stride and DATA_CHANNELS 'Gv', 'Gh', 'F', in any order)"
             )
         return None
 
@@ -243,7 +243,7 @@ def load_cellpose_sam_pretrained(
 
     The encoder is always loaded: with fewer than 3 input channels the first patch-embedding kernels are kept (as
     Cellpose-SAM does), and the position embedding is interpolated for grids other than 32x32. The readout is loaded
-    too when the model can hold it (3 readout features, no refinement, heads predicting F/Gv/Gh), making it the whole
+    too when the model can hold it (3 readout features, no refinement, heads predicting Gv/Gh/F), making it the whole
     Cellpose-SAM network.
 
     Parameters

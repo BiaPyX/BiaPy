@@ -421,7 +421,8 @@ class Config:
         #
         # Cellpose post-processing: Euler integration followed by histogram peak detection and 3x3
         # expansion, with an optional flow-error check that removes instances whose flow (regenerated
-        # from the mask) disagrees with the network. Suited for Cellpose-style flows.
+        # from the mask) disagrees with the network (2D only, as Cellpose). Masks larger than 40% of the image are
+        # removed, also as Cellpose. Suited for Cellpose-style flows.
         _C.PROBLEM.INSTANCE_SEG.CELLPOSE = CN()
         # Foreground probability threshold. Pixels/voxels with a predicted foreground probability
         # above this value are considered foreground and will be traced through the flow field.
@@ -436,9 +437,10 @@ class Config:
         _C.PROBLEM.INSTANCE_SEG.CELLPOSE.N_STEPS = 200
         # Expected cell diameter (px) in the TEST data (test time only; training always rescales per
         # image). The input is rescaled by DIAM_MEAN / DIAMETER, predicted, and resized back, with
-        # niter = (DIAMETER / DIAM_MEAN) * 200. DIAMETER == 0 estimates it per image
-        # (TEST_DOUBLE_INFERENCE), else uses the training-set median. Default: 0.0.
-        _C.PROBLEM.INSTANCE_SEG.CELLPOSE.DIAMETER = 0.0
+        # niter = (DIAMETER / DIAM_MEAN) * 200. DIAMETER == DIAM_MEAN does not rescale, as Cellpose-SAM by default.
+        # DIAMETER == 0 estimates it per image (TEST_DOUBLE_INFERENCE), else uses the training-set median.
+        # Default: 30.0.
+        _C.PROBLEM.INSTANCE_SEG.CELLPOSE.DIAMETER = 30.0
         # Reference cell diameter (px) the flow model is trained at (30 'cyto', 17 'nuclei'). Both
         # training and test rescale cells to this size; AUGMENTOR.ZOOM jitters around it (Cellpose uses
         # ZOOM_RANGE (0.75, 1.25) with ZOOM_PROB 1.0). Default: 30.0.
@@ -1778,7 +1780,7 @@ class Config:
         #   - "dinov3_vitb": DINOv3's ViT-B/16 (768 dims, 12 blocks, 12 heads), as "dinov3_vit". "cpdino-vitb" weights.
         #   - "cellpose_sam_vit": Cellpose-SAM's encoder (8x8 tokens). 2D, up to 3 channels, 'vit_readout' only.
         #     Pretrained. With 'MODEL.VIT_READOUT.FEATURES' = 3, 'MODEL.VIT_READOUT.REFINE_LAYERS' = 0 and
-        #     'PROBLEM.INSTANCE_SEG.DATA_CHANNELS' = ['F', 'Gv', 'Gh'] it is the whole Cellpose-SAM model (ready for
+        #     'PROBLEM.INSTANCE_SEG.DATA_CHANNELS' = ['Gv', 'Gh', 'F'] it is the whole Cellpose-SAM model (ready for
         #     inference).
         # "Pretrained": weights loaded with 'MODEL.VIT_PRETRAINED_WEIGHTS'.
         _C.MODEL.VIT_MODEL = "custom"
