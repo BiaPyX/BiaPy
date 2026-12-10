@@ -1148,9 +1148,9 @@ class AttentionBlock(nn.Module):
         w_x.append(conv(in_size_bridge, out_size, kernel_size=1, stride=1, padding=0, bias=True))
         if norm != "none":
             if conv == nn.Conv2d:
-                w_g.append(get_norm_2d(norm, out_size))
+                w_x.append(get_norm_2d(norm, out_size))
             else:
-                w_g.append(get_norm_3d(norm, out_size))
+                w_x.append(get_norm_3d(norm, out_size))
         self.w_x = nn.Sequential(*w_x)
 
         psi = []

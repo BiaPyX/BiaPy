@@ -48,6 +48,9 @@ import multiprocessing
 
 from torch import inf
 from datetime import timedelta
+from packaging.version import Version
+
+from biapy.models.blocks import AttentionBlock
 
 original_print = builtins.print
 
@@ -744,6 +747,13 @@ def load_model_checkpoint(cfg, jobname, model_without_ddp, device, optimizer=Non
         checkpoint_state_dict = checkpoint['state_dict']
     else:
         checkpoint_state_dict = checkpoint
+
+    # Attention gates had no 'w_x' normalization from BiaPy 3.5.0 to 3.7.3
+    version = checkpoint.get("biapy_version")
+    if version is not None and Version("3.5.0") <= Version(str(version)) <= Version("3.7.3"):
+        for m in model_without_ddp.modules():
+            if isinstance(m, AttentionBlock):
+                m.w_x = m.w_x[:1]
 
     if not skip_unmatched_layers:
         try:
