@@ -1005,7 +1005,7 @@ class Base_Workflow(metaclass=ABCMeta):
             # For old BMZ models uploaded in BMZ we need to explicitly insert the sigmoid activation as postprocessing
             self.bmz_config["is_biapy_model"] = is_biapy_model(self.bmz_config["original_bmz_config"])
             bmz_model_kwargs = get_bmz_model_kwargs(self.bmz_config["original_bmz_config"])
-            if self.bmz_config["is_biapy_model"] and "explicit_activation" not in bmz_model_kwargs:
+            if self.bmz_config["is_biapy_model"] and "explicit_activations" not in bmz_model_kwargs:
                 self.bmz_config["postprocessing"] = []
                 if self.head_activations[0] in ["ce_sigmoid", "Sigmoid"]:
                     self.bmz_config["postprocessing"].append("sigmoid")

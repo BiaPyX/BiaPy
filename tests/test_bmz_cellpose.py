@@ -122,6 +122,17 @@ def test_channel_codes():
     assert bmz._bmz_instance_channel_codes(raw) == ["F", "Gv", "Gh"]
 
 
+def test_channel_codes_from_description():
+    # Architectures without 'output_channel_info' (e.g. a model.py not written by BiaPy): from 'representation:'
+    rdf = copy.deepcopy(RDF)
+    del rdf["weights"]["pytorch_state_dict"]["architecture"]["kwargs"]["output_channel_info"]
+    assert bmz._bmz_cellpose_channel_codes(rdf) == ["Gv", "Gh", "F"]
+    rdf["description"] = "Cellpose model.\n\nrepresentation: F+Gv+Gh\n"
+    assert bmz._bmz_cellpose_channel_codes(rdf) == ["F", "Gv", "Gh"]  # read as is: rejected later for its order
+    rdf["description"] = "Cellpose model without its representation."
+    assert bmz._bmz_cellpose_channel_codes(rdf) is None
+
+
 def test_biapy_cellpose_model_accepted(described, monkeypatch):
     r = _check(RDF, arch_imports_cellpose=False, monkeypatch=monkeypatch)
     assert not r["error"], r["reason_message"]

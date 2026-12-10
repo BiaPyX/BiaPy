@@ -1739,7 +1739,9 @@ def _bmz_cellpose_channel_codes(rdf: Dict) -> Optional[List[str]]:
     """
     BiaPy channel codes of the raw output of a BMZ model decoded with 'cellpose_flow_dynamics'.
 
-    They come from the ``output_channel_info`` of its architecture, as BiaPy exports it (e.g. ``["Gv+Gh+F"]``).
+    They come from the ``output_channel_info`` of its architecture, as BiaPy exports it (e.g. ``["Gv+Gh+F"]``), or, if
+    the architecture has no such argument, from the ``representation:`` line of its description (e.g.
+    ``representation: Gv+Gh+F``), as BiaPy writes it too.
 
     Parameters
     ----------
@@ -1758,9 +1760,16 @@ def _bmz_cellpose_channel_codes(rdf: Dict) -> Optional[List[str]]:
     architecture = weights.get("architecture") if isinstance(weights, dict) else None
     kwargs = (architecture.get("kwargs") if isinstance(architecture, dict) else None) or weights.get("kwargs") or {}
     info = kwargs.get("output_channel_info") if isinstance(kwargs, dict) else None
-    if not isinstance(info, list) or len(info) != 1:
-        return None
-    codes = [c.strip() for c in str(info[0]).split("+")]
+    if info is not None:
+        if not isinstance(info, list) or len(info) != 1:
+            return None
+        representation = str(info[0])
+    else:
+        match = re.search(r"representation:\s*(\S+)", str(rdf.get("description") or ""))
+        if match is None:
+            return None
+        representation = match.group(1)
+    codes = [c.strip() for c in representation.split("+")]
     return codes if all(c in BIAPY_INSTANCE_CHANNELS for c in codes) else None
 
 
@@ -2417,7 +2426,8 @@ def check_bmz_model_compatibility(
                 True,
                 f"[{specific_workflow}] A model with the '{BMZ_CELLPOSE_POSTPROCESSING}' post-processing needs its raw "
                 f"output to be BiaPy's channels {'+'.join(BMZ_CELLPOSE_CHANNELS)}, in this order, named in the "
-                f"'output_channel_info' of its architecture. Found: {codes}\n",
+                f"'output_channel_info' of its architecture or, without it, in the 'representation:' line of its "
+                f"description. Found: {codes}\n",
             )
 
     # --------- Dependency and architecture checks (from the description of the model) ---------
