@@ -2040,13 +2040,15 @@ class Config:
         #   * "norm": to load the normalization used. Unless you know that the checkpoint was trained with the same normalization as the one defined in the config, 
         #   it is recommended to load it from the checkpoint if "weights" is also specified, as the model will expect the input data to be normalized accordingly.
         #   * "model_arch": to load the model architecture
+        #   * "patch_size": to take 'DATA.PATCH_SIZE' from the model (BioImage Model Zoo models: the input shape of
+        #   their RDF). Without it the configured patch size is used.
         #   * "optimizer": to load the optimizer state dict
         #   * "epoch": to load the epoch number from which the training will be resumed
         #
         # Defining it with "weights" and "model_arch" will allow to load the model weights and architecture, but not the
         # optimizer state, which is useful when doing inference or fine-tunning. Defining it with all options
         # will allow to resume training from a checkpoint.
-        _C.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT = ["weights", "norm", "model_arch"]
+        _C.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT = ["weights", "norm", "model_arch", "patch_size"]
         # Decide which checkpoint to load from job's dir if PATHS.CHECKPOINT_FILE is ''.
         # Options: 'best_on_val' or 'last_on_train'
         _C.MODEL.LOAD_CHECKPOINT_EPOCH = "best_on_val"

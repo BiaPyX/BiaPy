@@ -354,7 +354,7 @@ class Base_Workflow(metaclass=ABCMeta):
             for key, val in opts.items():
                 if "DATA.NORMALIZATION" in key and "norm" not in self.cfg.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT:
                     continue
-                if "DATA.PATCH_SIZE" in key and "model_arch" not in self.cfg.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT:
+                if "DATA.PATCH_SIZE" in key and "patch_size" not in self.cfg.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT:
                     continue
                 old_val = get_cfg_key_value(cfg, key)
                 if old_val != val:
@@ -1028,7 +1028,8 @@ class Base_Workflow(metaclass=ABCMeta):
         self.model_prepared = True
 
         # Load checkpoint if necessary
-        if self.cfg.MODEL.SOURCE == "biapy" and self.cfg.MODEL.LOAD_CHECKPOINT:
+        # A BMZ model fine-tuned in BiaPy: the zoo architecture with the weights of its BiaPy checkpoint
+        if self.cfg.MODEL.SOURCE in ["biapy", "bmz"] and self.cfg.MODEL.LOAD_CHECKPOINT:
             self.start_epoch, self.checkpoint_path = load_model_checkpoint(
                 cfg=self.cfg,
                 jobname=self.job_identifier,

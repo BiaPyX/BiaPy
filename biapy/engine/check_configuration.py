@@ -1678,8 +1678,8 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             raise ValueError("'DATA.TRAIN.FOREGROUND_OVERSAMPLING.CENTER_JITTER' must be in [0, 0.5]")
 
     for item in cfg.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT:
-        if item not in ["weights", "norm", "model_arch", "optimizer", "epoch"]:
-            raise ValueError("'MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT' can only have items in ['weights', 'norm', 'model_arch', 'optimizer', 'epoch']")
+        if item not in ["weights", "norm", "model_arch", "patch_size", "optimizer", "epoch"]:
+            raise ValueError("'MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT' can only have items in ['weights', 'norm', 'model_arch', 'patch_size', 'optimizer', 'epoch']")
     model_will_be_read = cfg.MODEL.LOAD_CHECKPOINT and "model_arch" in cfg.MODEL.ITEMS_TO_LOAD_FROM_CHECKPOINT
 
     for i, pattern in enumerate(cfg.MODEL.FREEZE_LAYERS_MATCHING):
@@ -4636,7 +4636,7 @@ def convert_old_model_cfg_to_current_version(old_cfg: dict) -> dict:
         load_checkpoint = True if "LOAD_CHECKPOINT" in old_cfg["MODEL"] and old_cfg["MODEL"]["LOAD_CHECKPOINT"] else False
         if "LOAD_MODEL_FROM_CHECKPOINT" in old_cfg["MODEL"]:
             if old_cfg["MODEL"]["LOAD_MODEL_FROM_CHECKPOINT"] and load_checkpoint:
-                old_cfg["MODEL"]["ITEMS_TO_LOAD_FROM_CHECKPOINT"] = ["weights", "norm", "model_arch"]
+                old_cfg["MODEL"]["ITEMS_TO_LOAD_FROM_CHECKPOINT"] = ["weights", "norm", "model_arch", "patch_size"]
             del old_cfg["MODEL"]["LOAD_MODEL_FROM_CHECKPOINT"]
         if "LOAD_CHECKPOINT_ONLY_WEIGHTS" in old_cfg["MODEL"]:
             if old_cfg["MODEL"]["LOAD_CHECKPOINT_ONLY_WEIGHTS"]:
