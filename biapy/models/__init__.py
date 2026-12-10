@@ -1689,16 +1689,156 @@ BIAPY_INSTANCE_CHANNELS = [
 
 
 def _bmz_instance_channel_codes(rdf: Dict) -> Optional[List[str]]:
-    """BiaPy channel codes of a BMZ model's single output, if its channels are named with them."""
+    """
+    BiaPy channel codes of a BMZ model's single output, if its channels are named with them.
+
+    The output of a model decoded with Cellpose's flow post-processing is described after it (one channel with the
+    instances), so the codes of its raw output are taken from its architecture (see
+    :func:`_bmz_cellpose_channel_codes`).
+    """
     outputs = rdf.get("outputs") or []
     if len(outputs) != 1:
         return None
+    cellpose_codes = _bmz_cellpose_channel_codes(rdf)
+    if cellpose_codes is not None:
+        return cellpose_codes
     for axis in outputs[0].get("axes") or []:
         if isinstance(axis, dict) and axis.get("type") == "channel":
             names = [str(n) for n in axis.get("channel_names") or []]
             if names and all(n in BIAPY_INSTANCE_CHANNELS for n in names):
                 return names
     return None
+
+
+# BMZ post-processing that turns Cellpose's flows into instances. bioimageio.core imports 'cellpose' only to run it
+# and BiaPy never runs it (it decodes the flows itself), so 'cellpose' can be in the environment of a BiaPy model that
+# declares it without being installed with BiaPy (see check_bmz_model_compatibility()).
+BMZ_CELLPOSE_POSTPROCESSING = "cellpose_flow_dynamics"
+
+# Raw output channels the 'cellpose_flow_dynamics' post-processing reads, in its order: vertical flow, horizontal
+# flow (both x5, as Cellpose's) and cell probability
+BMZ_CELLPOSE_CHANNELS = ["Gv", "Gh", "F"]
+
+# Dependencies of a BMZ model's environment not checked when consuming it: PyTorch is already BiaPy's
+BMZ_DEPENDENCY_ALLOWLIST = {"pytorch", "torch", "pytorch-cuda", "pytorch-mutex", "torchvision"}
+
+
+def _bmz_output_postprocessing_ids(rdf: Dict) -> List[str]:
+    """IDs of the post-processing steps of all the outputs of a BMZ model RDF."""
+    ids = []
+    for output in rdf.get("outputs") or []:
+        if not isinstance(output, dict):
+            continue
+        for step in output.get("postprocessing") or []:
+            if isinstance(step, dict) and step.get("id"):
+                ids.append(str(step["id"]))
+    return ids
+
+
+def _bmz_cellpose_channel_codes(rdf: Dict) -> Optional[List[str]]:
+    """
+    BiaPy channel codes of the raw output of a BMZ model decoded with 'cellpose_flow_dynamics'.
+
+    They come from the ``output_channel_info`` of its architecture, as BiaPy exports it (e.g. ``["Gv+Gh+F"]``).
+
+    Parameters
+    ----------
+    rdf : dict
+        BMZ model RDF.
+
+    Returns
+    -------
+    codes : list of str or None
+        The channel codes, or ``None`` if the model does not use that post-processing or its architecture does not
+        name its output channels with BiaPy's codes.
+    """
+    if BMZ_CELLPOSE_POSTPROCESSING not in _bmz_output_postprocessing_ids(rdf):
+        return None
+    weights = (rdf.get("weights") or {}).get("pytorch_state_dict") or {}
+    architecture = weights.get("architecture") if isinstance(weights, dict) else None
+    kwargs = (architecture.get("kwargs") if isinstance(architecture, dict) else None) or weights.get("kwargs") or {}
+    info = kwargs.get("output_channel_info") if isinstance(kwargs, dict) else None
+    if not isinstance(info, list) or len(info) != 1:
+        return None
+    codes = [c.strip() for c in str(info[0]).split("+")]
+    return codes if all(c in BIAPY_INSTANCE_CHANNELS for c in codes) else None
+
+
+def source_imports_module(source: str, module: str) -> bool:
+    """
+    Whether Python source code imports a module (or one of its submodules), found statically.
+
+    Finds ``import <module>``, ``from <module> import ...`` and ``importlib.import_module("<module>")`` /
+    ``__import__("<module>")`` calls with a literal name, anywhere in the code.
+
+    Parameters
+    ----------
+    source : str
+        Python source code.
+
+    module : str
+        Top-level module name, e.g. ``"cellpose"``.
+
+    Returns
+    -------
+    imports : bool
+        ``True`` if the code imports it, or if the code can not be parsed.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+
+    def _is_module(name: str) -> bool:
+        return name == module or name.startswith(module + ".")
+
+    for node in ast.walk(tree):
+        names: List[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            func_name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            first = node.args[0]
+            if func_name in ("import_module", "__import__") and isinstance(first, ast.Constant):
+                names = [str(first.value)]
+        if any(_is_module(n) for n in names):
+            return True
+    return False
+
+
+def bmz_architecture_imports_module(model: ModelDescr_v0_4 | ModelDescr_v0_5, module: str) -> Optional[bool]:
+    """
+    Whether the PyTorch architecture of a BMZ model imports a module (see :func:`source_imports_module`).
+
+    Parameters
+    ----------
+    model : ModelDescr
+        BMZ model description.
+
+    module : str
+        Top-level module name, e.g. ``"cellpose"``.
+
+    Returns
+    -------
+    imports : bool or None
+        Whether it imports it, or ``None`` if its architecture can not be read (or the description is not v0.5).
+    """
+    try:
+        weight_spec = model.weights.pytorch_state_dict
+        if not isinstance(weight_spec, v0_5.PytorchStateDictWeightsDescr):
+            return None
+        architecture = weight_spec.architecture
+        if isinstance(architecture, v0_5.ArchitectureFromLibraryDescr):
+            name = str(architecture.import_from)
+            return name == module or name.startswith(module + ".")
+        raw = architecture.get_reader().read()
+        source = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    except Exception:
+        return None
+    return source_imports_module(source, module)
 
 
 def check_bmz_args(
@@ -2257,8 +2397,31 @@ def check_bmz_model_compatibility(
         )
         return _result(True, reason_message)
 
-    # --------- Dependency checks ---------
-    if "dependencies" in weights and weights["dependencies"] is not None:
+    # --------- Cellpose's flow post-processing ---------
+    # BiaPy runs the model without the post-processing of its description and decodes Cellpose's flows itself. A
+    # model declaring 'cellpose_flow_dynamics' is only consumed if it is a BiaPy model whose raw output is BiaPy's
+    # Cellpose channels in the order that post-processing reads them. Its environment can then list 'cellpose', which
+    # bioimageio.core needs to run the post-processing, as long as its architecture does not import it (checked
+    # below). Other Cellpose models in the zoo build the Cellpose network with the 'cellpose' package itself.
+    cellpose_postprocessing = BMZ_CELLPOSE_POSTPROCESSING in _bmz_output_postprocessing_ids(m)
+    if cellpose_postprocessing:
+        if "biapy" not in tags:
+            return _result(
+                True,
+                f"[{specific_workflow}] The '{BMZ_CELLPOSE_POSTPROCESSING}' post-processing is only supported in "
+                "BiaPy models (tagged 'biapy')\n",
+            )
+        codes = _bmz_cellpose_channel_codes(m)
+        if codes != BMZ_CELLPOSE_CHANNELS:
+            return _result(
+                True,
+                f"[{specific_workflow}] A model with the '{BMZ_CELLPOSE_POSTPROCESSING}' post-processing needs its raw "
+                f"output to be BiaPy's channels {'+'.join(BMZ_CELLPOSE_CHANNELS)}, in this order, named in the "
+                f"'output_channel_info' of its architecture. Found: {codes}\n",
+            )
+
+    # --------- Dependency and architecture checks (from the description of the model) ---------
+    if cellpose_postprocessing or ("dependencies" in weights and weights["dependencies"] is not None):
         try:
             # A raw RDF (e.g. the zoo CI passes the downloaded rdf.yaml) has no nickname/alias, only its id
             nickname = (
@@ -2276,7 +2439,25 @@ def check_bmz_model_compatibility(
             current_model = _load_description(nickname, perform_io_checks=False)
         except Exception:
             return _result(True, f"[{specific_workflow}] Couldn't load model for dependency check.\n")
-        
+
+        dependency_allowlist = set(BMZ_DEPENDENCY_ALLOWLIST)
+        if cellpose_postprocessing:
+            arch_imports_cellpose = bmz_architecture_imports_module(current_model, "cellpose")
+            if arch_imports_cellpose is None:
+                return _result(
+                    True,
+                    f"[{specific_workflow}] Couldn't read the architecture of the model to check that it does not "
+                    "import 'cellpose'\n",
+                )
+            if arch_imports_cellpose:
+                return _result(
+                    True,
+                    f"[{specific_workflow}] The architecture of the model imports 'cellpose', which BiaPy does not "
+                    f"install. Only the '{BMZ_CELLPOSE_POSTPROCESSING}' post-processing, which BiaPy does not run, can "
+                    "need it\n",
+                )
+            dependency_allowlist.add("cellpose")
+
         ok, msg = True, ""
         try:
             deps = current_model.weights.pytorch_state_dict.dependencies
@@ -2286,12 +2467,12 @@ def check_bmz_model_compatibility(
             elif hasattr(deps, "get_reader"):
                 # newer spec: dependencies is (or behaves like) a FileDescr
                 yaml_reader = deps.get_reader()
-                ok, msg = can_import_env_deps(yaml_reader)
+                ok, msg = can_import_env_deps(yaml_reader, allowlist=dependency_allowlist)
             else:
                 # v0.4 spec: deps is a Dependencies object with a .file FileSource_
                 # (see DependenciesNode.file in v0_4.py)
                 yaml_reader = download(deps.file)  # returns a file-like BytesReader
-                ok, msg = can_import_env_deps(yaml_reader) 
+                ok, msg = can_import_env_deps(yaml_reader, allowlist=dependency_allowlist)
         except Exception:            
             return _result(True, f"[{specific_workflow}] Couldn't read dependencies file for dependency check.\n")
         if not ok:
@@ -2492,7 +2673,7 @@ def build_torchvision_model(cfg: CN, device: torch.device) -> Tuple[nn.Module, C
 def can_import_env_deps(
     yaml_reader,
     import_overrides={'pyyaml': 'yaml', 'scikit-learn': 'sklearn'},
-    allowlist: Optional[Iterable[str]] = {"pytorch", "torch", "pytorch-cuda", "pytorch-mutex", "torchvision"},
+    allowlist: Optional[Iterable[str]] = BMZ_DEPENDENCY_ALLOWLIST,
 ) -> Tuple[bool, str]:
     """
     Check if all dependencies listed in a conda-style environment yaml file can be imported.
