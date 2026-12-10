@@ -1017,7 +1017,7 @@ class BiaPy:
         #     print(f"[Rank {get_rank()} ({os.getpid()})] Process waiting (test finished) . . . ")
         #     self.wait_and_stop_ddp()
 
-    def predict(self, image, gt=None, return_prediction=True, verbose=False, output=None):
+    def predict(self, image, gt=None, return_prediction=True, verbose=False, output=None, progress=None):
         """
         Run inference over an in-memory image (NumPy array) without writing it to disk.
 
@@ -1054,6 +1054,10 @@ class BiaPy:
 
             A list returns a dict ``{name: output}`` with the outputs of the list the workflow
             produced. ``None`` (default) returns the last output produced, the most processed one.
+        progress : callable, optional
+            Called as ``progress(done, total)`` after each step (a batch of patches, or a patch with
+            test-time augmentation) of the model's prediction. Merging the patches and post-processing
+            come after the last step.
 
         Returns
         -------
@@ -1083,6 +1087,7 @@ class BiaPy:
         self.workflow.return_prediction = bool(return_prediction)
         self.workflow.save_to_disk = not bool(return_prediction)
         self.workflow._predictions = []
+        self.workflow.test_progress = progress
 
         try:
             with self._run_output(mirror_console=verbose):
@@ -1092,6 +1097,7 @@ class BiaPy:
         finally:
             self.workflow.return_prediction = prev_return
             self.workflow.save_to_disk = prev_save
+            self.workflow.test_progress = None
 
         if not return_prediction:
             return None

@@ -221,6 +221,8 @@ class Base_Workflow(metaclass=ABCMeta):
         self.save_to_disk = True
         self.return_prediction = False
         self._predictions = []
+        # Called as test_progress(done, total) after each step of predict_batches_in_test (BiaPy.predict's progress)
+        self.test_progress = None
 
         self.stats = {}
 
@@ -2127,6 +2129,8 @@ class Base_Workflow(metaclass=ABCMeta):
                 if "pred" not in locals():
                     pred = np.zeros((x_batch.shape[0],) + p.shape[1:], dtype=self.dtype)
                 pred[k] = p
+                if self.test_progress:
+                    self.test_progress(k + 1, x_batch.shape[0])
         else:
             l = int(math.ceil(x_batch.shape[0] / self.cfg.TRAIN.BATCH_SIZE))
             for k in tqdm(range(l), leave=False, disable=disable_tqdm):
@@ -2161,6 +2165,8 @@ class Base_Workflow(metaclass=ABCMeta):
                 if "pred" not in locals():
                     pred = np.zeros((x_batch.shape[0],) + p.shape[1:], dtype=self.dtype)
                 pred[k * self.cfg.TRAIN.BATCH_SIZE : top] = p
+                if self.test_progress:
+                    self.test_progress(k + 1, l)
 
         return pred
 
