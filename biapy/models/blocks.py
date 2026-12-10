@@ -15,6 +15,7 @@ It provides modular components for various operations, including:
 The blocks are designed to be flexible, supporting both 2D and 3D operations,
 various normalization types, activations, and configurable parameters like kernel sizes and dropout.
 """
+import math
 import torch
 import torch.nn as nn
 from torchvision.ops.stochastic_depth import StochasticDepth
@@ -2179,7 +2180,7 @@ def get_norm_3d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         `<https://github.com/zudi-lin/pytorch_connectomics/blob/6fbd5457463ae178ecd93b2946212871e9c617ee/connectomics/model/utils/misc.py#L330-L408>`_.
 
     Args:
-        norm (str): one of ``'bn'``, ``'sync_bn'`` ``'in'``, ``'gn'`` or ``'none'``.
+        norm (str): one of ``'bn'``, ``'sync_bn'`` ``'in'``, ``'gn'``, ``'ln'`` or ``'none'``.
         out_channels (int): channel number.
         bn_momentum (float): the momentum of normalization layers.
     Returns:
@@ -2189,6 +2190,7 @@ def get_norm_3d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         "bn",
         "sync_bn",
         "gn",
+        "ln",
         "in",
         "none",
     ], "Get unknown normalization layer key {}".format(norm)
@@ -2197,6 +2199,7 @@ def get_norm_3d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         "sync_bn": nn.SyncBatchNorm,
         "in": nn.InstanceNorm3d,
         "gn": nn.GroupNorm,
+        "ln": nn.GroupNorm,
         "none": nn.Identity,
     }[norm]
     if norm in ["bn", "sync_bn"]:
@@ -2204,7 +2207,9 @@ def get_norm_3d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
     elif norm == "in":
         return selected_norm(out_channels, affine=True, momentum=bn_momentum)
     elif norm == "gn":
-        return selected_norm(out_channels, num_groups=8)
+        return selected_norm(math.gcd(8, out_channels), out_channels)
+    elif norm == "ln":
+        return selected_norm(1, out_channels)
     else:
         return selected_norm()
 
@@ -2217,7 +2222,7 @@ def get_norm_2d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         `<https://github.com/zudi-lin/pytorch_connectomics/blob/6fbd5457463ae178ecd93b2946212871e9c617ee/connectomics/model/utils/misc.py#L330-L408>`_.
 
     Args:
-        norm (str): one of ``'bn'``, ``'sync_bn'`` ``'in'``, ``'gn'`` or ``'none'``.
+        norm (str): one of ``'bn'``, ``'sync_bn'`` ``'in'``, ``'gn'``, ``'ln'`` or ``'none'``.
         out_channels (int): channel number.
         bn_momentum (float): the momentum of normalization layers.
     Returns:
@@ -2227,6 +2232,7 @@ def get_norm_2d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         "bn",
         "sync_bn",
         "gn",
+        "ln",
         "in",
         "none",
     ], "Get unknown normalization layer key {}".format(norm)
@@ -2235,6 +2241,7 @@ def get_norm_2d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
         "sync_bn": nn.SyncBatchNorm,
         "in": nn.InstanceNorm2d,
         "gn": nn.GroupNorm,
+        "ln": nn.GroupNorm,
         "none": nn.Identity,
     }[norm]
     if norm in ["bn", "sync_bn"]:
@@ -2242,7 +2249,9 @@ def get_norm_2d(norm: str, out_channels: int, bn_momentum: float = 0.1) -> nn.Mo
     elif norm == "in":
         return selected_norm(out_channels, affine=True, momentum=bn_momentum)
     elif norm == "gn":
-        return selected_norm(out_channels, num_groups=16)
+        return selected_norm(math.gcd(16, out_channels), out_channels)
+    elif norm == "ln":
+        return selected_norm(1, out_channels)
     else:
         return selected_norm()
 
