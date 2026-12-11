@@ -1017,7 +1017,10 @@ class BiaPy:
         #     print(f"[Rank {get_rank()} ({os.getpid()})] Process waiting (test finished) . . . ")
         #     self.wait_and_stop_ddp()
 
-    def predict(self, image, gt=None, return_prediction=True, verbose=False, output=None, progress=None):
+    def predict(
+        self, image, gt=None, return_prediction=True, verbose=False, output=None, progress=None, planes=None,
+        anisotropy=None,
+    ):
         """
         Run inference over an in-memory image (NumPy array) without writing it to disk.
 
@@ -1058,6 +1061,13 @@ class BiaPy:
             Called as ``progress(done, total)`` after each step (a batch of patches, or a patch with
             test-time augmentation) of the model's prediction. Merging the patches and post-processing
             come after the last step.
+        planes : list of str, optional
+            Applies a 2D model to a 3D ``image`` (``(Z, Y, X, C)``), giving 3D outputs: the planes its slices are
+            taken along, ``["xy"]`` or ``["xy", "xz", "yz"]`` (``TEST.MODEL_2D_ON_3D.PLANES``, with the "volumes"
+            input). Only for this call. ``None`` (default): as the configuration says.
+        anisotropy : float, optional
+            With ``planes``: the image's Z/XY voxel size ratio (``TEST.MODEL_2D_ON_3D.ANISOTROPY``). ``None`` takes
+            it from ``DATA.TEST.RESOLUTION``.
 
         Returns
         -------
@@ -1069,6 +1079,15 @@ class BiaPy:
         unknown = [n for n in names if n not in ("raw", "final", "post")]
         if unknown:
             raise ValueError(f"Unknown output {unknown}: choose among 'raw', 'final' and 'post'.")
+        ssl_masking = (
+            self.cfg.PROBLEM.TYPE == "SELF_SUPERVISED" and self.cfg.PROBLEM.SELF_SUPERVISED.PRETEXT_TASK == "masking"
+        )
+        if gt is None and self.workflow.use_gt and not ssl_masking:
+            key = "DATA.TEST.LOAD_GT" if self.cfg.DATA.TEST.LOAD_GT else "DATA.TEST.USE_VAL_AS_TEST"
+            raise ValueError(
+                f"'{key}' is enabled, so predict() needs the ground truth of 'image' to compute the test metrics: "
+                f"pass it with 'gt', or create BiaPy with '{key}' disabled to only predict."
+            )
         # Output-dir requirements: writing results to disk (return_prediction=False) or a
         # workflow that must write intermediate files (synapse detection / by-chunks).
         if not return_prediction:
@@ -1079,6 +1098,20 @@ class BiaPy:
         was_frozen = self.cfg.is_frozen()
         self.cfg.defrost()
         self.cfg.merge_from_list(["TEST.ENABLE", True, "TEST.BY_CHUNKS.ENABLE", False])
+        m2d3d = self.cfg.TEST.MODEL_2D_ON_3D.clone()
+        if planes is not None:
+            opts = ["TEST.MODEL_2D_ON_3D.ENABLE", True, "TEST.MODEL_2D_ON_3D.INPUT", "volumes",
+                    "TEST.MODEL_2D_ON_3D.PLANES", list(planes)]
+            if anisotropy is not None:
+                opts += ["TEST.MODEL_2D_ON_3D.ANISOTROPY", float(anisotropy)]
+            self.cfg.merge_from_list(opts)
+            try:
+                check_configuration(self.cfg, self.job_identifier, check_data_paths=False)
+            except Exception:
+                self.cfg.TEST.MODEL_2D_ON_3D = m2d3d
+                if was_frozen:
+                    self.cfg.freeze()
+                raise
         if was_frozen:
             self.cfg.freeze()
 
@@ -1098,6 +1131,12 @@ class BiaPy:
             self.workflow.return_prediction = prev_return
             self.workflow.save_to_disk = prev_save
             self.workflow.test_progress = None
+            if planes is not None:
+                frozen = self.cfg.is_frozen()
+                self.cfg.defrost()
+                self.cfg.TEST.MODEL_2D_ON_3D = m2d3d
+                if frozen:
+                    self.cfg.freeze()
 
         if not return_prediction:
             return None
@@ -2448,6 +2487,7 @@ def _check_folders(
     tracking: bool = False, 
     upscaling: tuple = None,
     answers: dict = None,
+    test_input: Optional[str] = None,
 ) -> tuple:
     """
     Check each ``(key, folder, data_path)`` as the wizard does: each folder with ``check_folder`` (the other raw
@@ -2455,7 +2495,7 @@ def _check_folders(
     image against its target with ``_check_targets`` (same number of files and matching shapes; in
     super-resolution, the targets ``upscaling`` times the raw images, or the first pair's factor if None). 
     ``answers``, if given, gets what the wizard needs to build a configuration from the data: each folder under its
-    variable, and ``data_constraints`` and ``sample_info`` of all the folders.
+    variable, and ``data_constraints`` and ``sample_info`` of all the folders. ``test_input``: see ``check_folder``.
     Returns the report of :func:`check_data` (``ok`` still to be set) and the upscaling (or None).
     """
     report = {"ok": True, "errors": [], "warnings": [], "folders": {}}
@@ -2463,7 +2503,7 @@ def _check_folders(
     train_channels = None  # the other raw images (validation, test) must have the training images' channels
     for key, folder, data_path in to_check:
         res = check_folder(folder, key, workflow, ndim, percentage=percentage, data_path=data_path, tracking=tracking,
-                           train_channels=None if key == "DATA.TRAIN.PATH" else train_channels)
+                           train_channels=None if key == "DATA.TRAIN.PATH" else train_channels, test_input=test_input)
         found = res["data_constraints"]
         if key == "DATA.TRAIN.PATH" and not res["error"]:
             train_channels = found.get("DATA.PATCH_SIZE_C")
@@ -2570,8 +2610,10 @@ def _check_config_data(cfg: CN, percentage: float = 100, answers: Optional[dict]
             to_check.append((f"DATA.{phase}.GT_PATH", data.GT_PATH, ""))
 
     sr_upscaling = tuple(cfg.PROBLEM.SUPER_RESOLUTION.UPSCALING) if cfg.PROBLEM.TYPE == "SUPER_RESOLUTION" else None
+    m2d3d = cfg.TEST.MODEL_2D_ON_3D
     report, upscaling = _check_folders(
-        to_check, cfg.PROBLEM.TYPE, cfg.PROBLEM.NDIM, percentage, cfg.PROBLEM.TRACKING.ENABLE, sr_upscaling, answers
+        to_check, cfg.PROBLEM.TYPE, cfg.PROBLEM.NDIM, percentage, cfg.PROBLEM.TRACKING.ENABLE, sr_upscaling, answers,
+        test_input=m2d3d.INPUT if m2d3d.ENABLE else None,
     )
     report["warnings"] = warnings_found + report["warnings"]
     report["upscaling"] = upscaling
@@ -3169,13 +3211,13 @@ def _prediction_statistics(
         elif workflow == "INSTANCE_SEG":
             # The instances before post-processing: 'per_image_post_processing' can also hold the post-processed
             # probabilities instead (TEST.POST_PROCESSING.MEDIAN_FILTER), which are not instances
-            kind, folders = "instance", [r.PER_IMAGE_INSTANCES, r.FULL_IMAGE_INSTANCES]
+            kind, folders = "instance", [r.PER_IMAGE_INSTANCES, r.FULL_IMAGE_INSTANCES, r.AS_3D_STACK_INSTANCES]
         else:  # denoising, super-resolution, self-supervised, image to image: the predicted images
             kind, folders = "images", [r.PER_IMAGE, r.FULL_IMAGE, r.AS_3D_STACK]
         folder = _first_folder(folders)
         if folder is None:
             return None, []
-        if folder in (r.AS_3D_STACK, r.AS_3D_STACK_BIN):  # 2D images analyzed as a 3D stack: one 3D image
+        if folder in (r.AS_3D_STACK, r.AS_3D_STACK_BIN, r.AS_3D_STACK_INSTANCES):  # 2D images as a 3D stack
             ndim = "3D"
         try:
             fingerprint = _fingerprint(folder, kind, ndim)
@@ -3354,8 +3396,11 @@ def inspect_results(job_dir: str, run_id: Optional[int] = None, statistics: bool
                 warnings_found.append(f"The {which} loss is NaN from epoch {nan + 1}")
     prediction_statistics = None
     if statistics and config and config["workflow"]:
-        n_classes = read_config(config_file).get("DATA", {}).get("N_CLASSES")
+        raw_cfg = read_config(config_file)
+        n_classes = raw_cfg.get("DATA", {}).get("N_CLASSES")
         ndim = config["ndim"] or "2D"
+        if (raw_cfg.get("TEST", {}).get("MODEL_2D_ON_3D") or {}).get("ENABLE"):  # a 2D model on 3D test data
+            ndim = "3D"
         prediction_statistics, found = _prediction_statistics(config["workflow"], ndim, paths, n_classes)
         warnings_found += found
 

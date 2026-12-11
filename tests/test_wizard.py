@@ -339,6 +339,19 @@ def test_check_train_channels(tmp_path):
     assert any(e.startswith("DATA.TEST.PATH") and "training images have 1" in e for e in report["errors"])
 
 
+def test_check_test_volumes_for_2d_model(tmp_path):
+    """With TEST.MODEL_2D_ON_3D's 'volumes' input the test images of a 2D workflow are read as 3D."""
+    d = tmp_path / "vol"
+    d.mkdir()
+    _write_stack(str(d / "a.tif"), np.zeros((12, 40, 48), np.uint8))
+    shape = lambda r: r["data_constraints"]["DATA.TEST.PATH_path_shapes"][0]
+    assert shape(check_folder(str(d), "DATA.TEST.PATH", "SEMANTIC_SEG", "2D")) == (40, 48, 12)
+    r = check_folder(str(d), "DATA.TEST.PATH", "SEMANTIC_SEG", "2D", test_input="volumes")
+    assert not r["error"] and shape(r) == (12, 40, 48, 1)
+    r = check_folder(str(d), "DATA.TRAIN.PATH", "SEMANTIC_SEG", "2D", test_input="volumes")
+    assert r["data_constraints"]["DATA.TRAIN.PATH_path_shapes"][0] == (40, 48, 12)  # only the test folders
+
+
 def test_check_tracking_frames(tmp_path):
     """The test images of a tracking job are the frames of one time-lapse: one single-channel image per frame."""
     def check(folder, tracking=True):
@@ -973,6 +986,36 @@ def test_config_tracking(tmp_path):
     from biapy.wizard.config_builder import build_config_from_answers
 
     assert "TRACKING" not in build_config_from_answers(answers)["PROBLEM"]
+
+
+def test_config_2d_model_on_3d(tmp_path):
+    folder = _instances(tmp_path, "round")
+    raw = _raw_like(tmp_path, folder)
+    vol = tmp_path / "vol"
+    vol.mkdir()
+    _write_stack(str(vol / "a.tif"), np.zeros((12, 64, 64), np.uint8))
+    m2d3d = {"TEST.MODEL_2D_ON_3D.ENABLE": True, "TEST.MODEL_2D_ON_3D.INPUT": "volumes",
+             "TEST.MODEL_2D_ON_3D.PLANES": ["xy", "xz", "yz"]}
+    answers = _answers("INSTANCE_SEG", "2D", [("DATA.TRAIN.PATH", raw), ("DATA.TRAIN.GT_PATH", folder)], **m2d3d)
+    r = check_folder(str(vol), "DATA.TEST.PATH", "INSTANCE_SEG", "2D", test_input="volumes")
+    answers.update({"TEST.ENABLE": True, "DATA.TEST.PATH": str(vol), "DATA.TEST.LOAD_GT": False,
+                    "voxel_size DATA.TEST.PATH": [4, 1, 1]})
+    answers["data_constraints"].update(r["data_constraints"])
+    answers["sample_info"]["DATA.TEST.PATH"] = r["sample_info"]
+    cfg, report = build_config(answers, GPU)
+    assert report["applied"], report
+    assert cfg["TEST"]["MODEL_2D_ON_3D"] == {"ENABLE": True, "INPUT": "volumes", "PLANES": ("xy", "xz", "yz")}
+    assert cfg["DATA"]["TEST"]["RESOLUTION"] == "(4.0, 1.0, 1.0)"
+    _biapy_check(cfg, tmp_path)
+
+    from biapy.wizard.config_builder import build_config_from_answers
+
+    # Answers left behind by other choices
+    assert "PLANES" not in build_config_from_answers({**answers, "TEST.MODEL_2D_ON_3D.INPUT": "stacked_2d_images"})[
+        "TEST"]["MODEL_2D_ON_3D"]
+    assert "MODEL_2D_ON_3D" not in build_config_from_answers({**answers, "TEST.MODEL_2D_ON_3D.ENABLE": False})["TEST"]
+    with pytest.raises(WizardError, match="can't classify"):
+        build_config_from_answers({**answers, "PROBLEM.TYPE": "CLASSIFICATION"})
 
 
 def test_config_instance_seg_representation(tmp_path):

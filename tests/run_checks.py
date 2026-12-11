@@ -60,6 +60,25 @@ RESULTS_FOLDER = os.path.join(data_folder, "output")
 if not os.path.exists(BIAPY_FOLDER):
     raise ValueError(f"BiaPy not found in: {BIAPY_FOLDER}")
 
+def update_nested_dict(d, u):
+    """
+    Recursively updates a nested dictionary. 
+    Allows overwriting specific YAML keys without clearing out the rest of the parent block.
+    """
+    for k, v in u.items():
+        if isinstance(v, collections.abc.Mapping):
+            d[k] = update_nested_dict(d.get(k, {}), v)
+        else:
+            if isinstance(v, str) and any(x for x in ["[", "]"] if x in v):
+                try:
+                    d[k] = ast.literal_eval(v)
+                except (ValueError, SyntaxError):
+                    d[k] = v
+            else:
+                d[k] = v
+    return d
+
+
 # ---------------------------------------------------------
 # TEST DEFINITIONS
 # ---------------------------------------------------------       
@@ -68,7 +87,8 @@ all_test_info["Test1"] = {
     "enable": True,
     "jobname": "test1",
     "description": "2D Semantic seg. Lucchi++. Basic DA. hrnet32. Random patch sampling with probability map. "
-        "IoU + Dice + accuracy metrics. 2D stack as 3D. Post-proc: z-filtering. BMZ export through YAML.",
+        "IoU + Dice + accuracy metrics. Test images stacked as one volume (TEST.MODEL_2D_ON_3D, 'stacked_2d_images'). "
+        "Post-proc: z-filtering. BMZ export through YAML.",
     "template_path": os.path.join(data_folder, "semantic_seg", "2d_semantic_segmentation.yaml"),
     "yaml": "test1.yaml",
     "yaml_modifications": {
@@ -121,7 +141,10 @@ all_test_info["Test1"] = {
             "ENABLE": True,
             "AUGMENTATION": True,
             "FULL_IMG": True,
-            "ANALIZE_2D_IMGS_AS_3D_STACK": True,
+            "MODEL_2D_ON_3D": {
+                "ENABLE": True,
+                "INPUT": "stacked_2d_images",
+            },
             "METRICS": ["iou", "dice", "accuracy"],
             "POST_PROCESSING": {
                 "MEDIAN_FILTER": True,
@@ -131,15 +154,68 @@ all_test_info["Test1"] = {
         },
     },
     "internal_checks": [
-        {"type": "regular", "pattern": "Test Foreground IoU (per image)", "gt": True, "value": 0.7},
-        {"type": "regular", "pattern": "Test Foreground Dice (per image)", "gt": True, "value": 0.8},
+        {"type": "regular", "pattern": "Test Foreground IoU (merge patches)", "gt": True, "value": 0.7},
+        {"type": "regular", "pattern": "Test Foreground Dice (merge patches)", "gt": True, "value": 0.8},
         # ~0.94 predicting only background
-        {"type": "regular", "pattern": "Test Accuracy (per image)", "gt": True, "value": 0.97},
-        {"type": "regular", "pattern": "Test Foreground IoU (as 3D stack - post-processing)", "gt": True, "value": 0.7},
+        {"type": "regular", "pattern": "Test Accuracy (merge patches)", "gt": True, "value": 0.97},
+        {"type": "regular", "pattern": "Test Foreground IoU (merge patches - post-processing)", "gt": True, "value": 0.7},
+        {"type": "file", "path": os.path.join("results", "test1_1", "as_3d_stack_post_processing", "3D_stack.tif")},
         {"type": "BMZ", "pattern": "Package path:", "bmz_package_name":  "lucchi2Dsegmentation.zip"},
         {"type": "BMZ_weight_agreement", "pattern": "weights.pytorch_state_dict", "value": "✔️"},     
     ],
 }
+
+
+def inference_variant(parent, jobname, description, yaml_modifications, internal_checks, trained=True):
+    """
+    Inference-only test that reuses the config generated for test ``parent`` (so it must run after it) and, if
+    ``trained``, the model that test trained.
+    """
+    p = all_test_info[parent]
+    base = {"TRAIN": {"ENABLE": False}, "MODEL": {"BMZ": {"EXPORT": {"ENABLE": False}}}}
+    if trained:
+        base["MODEL"]["LOAD_CHECKPOINT"] = True
+        base["PATHS"] = {
+            "CHECKPOINT_FILE": os.path.join(RESULTS_FOLDER, p["jobname"], "checkpoints", f"{p['jobname']}_1-checkpoint-best.pth")
+        }
+    return {
+        "enable": p.get("enable", True),
+        "jobname": jobname,
+        "description": description,
+        "template_path": os.path.join(data_folder, p["yaml"]),
+        "yaml": f"{jobname}.yaml",
+        "multigpu": p.get("multigpu", True),
+        "yaml_modifications": update_nested_dict(base, yaml_modifications),
+        "internal_checks": internal_checks,
+    }
+
+
+# Thresholds of the MODEL_2D_ON_3D variants (Test1b, Test3b, Test34b) not measured yet: set to catch a broken pipeline
+all_test_info["Test1b"] = inference_variant(
+    "Test1",
+    "test1b",
+    "2D Semantic seg. Test1's model on the Lucchi++ 3D test volume (TEST.MODEL_2D_ON_3D, 'volumes'): xy, xz and yz "
+    "planes averaged. Post-proc: z-filtering.",
+    {
+        "DATA": {
+            "TEST": {
+                "PATH": os.path.join(data_folder, "semantic_seg", "fibsem_epfl_3D", "data", "test", "raw"),
+                "GT_PATH": os.path.join(data_folder, "semantic_seg", "fibsem_epfl_3D", "data", "test", "label"),
+            },
+        },
+        "TEST": {
+            "AUGMENTATION": False,
+            "MODEL_2D_ON_3D": {
+                "INPUT": "volumes",
+                "PLANES": ["xy", "xz", "yz"],
+            },
+        },
+    },
+    [
+        {"type": "regular", "pattern": "Test Foreground IoU (merge patches)", "gt": True, "value": 0.6},
+        {"type": "regular", "pattern": "Test Foreground IoU (merge patches - post-processing)", "gt": True, "value": 0.6},
+    ],
+)
 
 all_test_info["Test2"] = {
     "enable": True,
@@ -264,6 +340,31 @@ all_test_info["Test3"] = {
         {"type": "BMZ_weight_agreement", "pattern": "weights.pytorch_state_dict", "value": "✔️"},  
     ]
 }
+
+all_test_info["Test3b"] = inference_variant(
+    "Test3",
+    "test3b",
+    "2D Instance seg. Test3's model on the demo 3D test volumes (TEST.MODEL_2D_ON_3D, 'volumes'): xy planes, "
+    "instances created per slice and stitched in z. Post-proc: Clear border + remove instances by properties.",
+    {
+        "DATA": {
+            "TEST": {
+                "PATH": os.path.join(data_folder, "instance_seg", "demo3D_3D", "data", "test", "raw"),
+                "GT_PATH": os.path.join(data_folder, "instance_seg", "demo3D_3D", "data", "test", "label"),
+            },
+        },
+        "TEST": {
+            "MODEL_2D_ON_3D": {
+                "ENABLE": True,
+                "INPUT": "volumes",
+                "DECODE": "per_slice",
+            },
+        },
+    },
+    [
+        {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1", "gt": True, "value": 0.4},
+    ],
+)
 
 all_test_info["Test4"] = {
     "enable": True,
@@ -2131,6 +2232,33 @@ all_test_info["Test34"] = {
     ]
 }
 
+all_test_info["Test34b"] = inference_variant(
+    "Test34",
+    "test34b",
+    "2D Instance seg. Cellpose-SAM inference (no training) on the demo 3D test volumes (TEST.MODEL_2D_ON_3D, "
+    "'volumes'): flows of the xy, xz and yz planes averaged into 3D flows, followed in 3D.",
+    {
+        "DATA": {
+            "TEST": {
+                "PATH": os.path.join(data_folder, "instance_seg", "demo3D_3D", "data", "test", "raw"),
+                "GT_PATH": os.path.join(data_folder, "instance_seg", "demo3D_3D", "data", "test", "label"),
+            },
+        },
+        "TEST": {
+            "MODEL_2D_ON_3D": {
+                "ENABLE": True,
+                "INPUT": "volumes",
+                "PLANES": ["xy", "xz", "yz"],
+            },
+        },
+    },
+    [
+        {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1", "gt": True, "value": 0.5},
+        {"type": "not_in_log", "pattern": "tensors were NOT found in the checkpoint"},
+    ],
+    trained=False,
+)
+
 all_test_info["Test35"] = {
     "enable": True,
     "jobname": "test35",
@@ -2791,25 +2919,6 @@ def runjob(test_info, yaml_file, gpus, bmz_by_command=False, bmz_package=None, r
     process.wait()
 
     logfile.close()
-
-def update_nested_dict(d, u):
-    """
-    Recursively updates a nested dictionary. 
-    Allows overwriting specific YAML keys without clearing out the rest of the parent block.
-    """
-    for k, v in u.items():
-        if isinstance(v, collections.abc.Mapping):
-            d[k] = update_nested_dict(d.get(k, {}), v)
-        else:
-            if isinstance(v, str) and any(x for x in ["[", "]"] if x in v):
-                try:
-                    d[k] = ast.literal_eval(v)
-                except (ValueError, SyntaxError):
-                    d[k] = v
-            else:
-                d[k] = v
-    return d
-
 
 # Universal Data Preparation Loop
 for category in DATASETS:

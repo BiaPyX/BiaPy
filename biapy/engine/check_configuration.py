@@ -20,6 +20,111 @@ from biapy.data.pre_processing import instance_channel_needs_regen, is_skoots_ch
 from biapy.data.post_processing.tta import TTA_GROUPS
 from biapy.config import Config
 
+def check_model_2d_on_3d(cfg):
+    """
+    Check the ``TEST.MODEL_2D_ON_3D`` options of a configuration.
+
+    Parameters
+    ----------
+    cfg : yacs.config.CfgNode
+        Configuration.
+
+    Raises
+    ------
+    ValueError
+        If the options are not valid or can't be used with the rest of the configuration.
+    """
+    m2d3d = cfg.TEST.MODEL_2D_ON_3D
+    if not m2d3d.ENABLE:
+        return
+    pre = "'TEST.MODEL_2D_ON_3D.ENABLE' "
+    if cfg.PROBLEM.NDIM != "2D":
+        raise ValueError(pre + "applies a 2D model to 3D data: 'PROBLEM.NDIM' must be '2D'")
+    if cfg.PROBLEM.TYPE == "CLASSIFICATION" or (
+        cfg.PROBLEM.TYPE == "SELF_SUPERVISED" and cfg.PROBLEM.SELF_SUPERVISED.PRETEXT_TASK == "masking"
+    ):
+        raise ValueError(pre + "is not available for classification nor the 'masking' self-supervised pretext task")
+    if cfg.PROBLEM.TYPE == "INSTANCE_SEG" and cfg.PROBLEM.INSTANCE_SEG.TYPE == "synapses":
+        raise ValueError(pre + "is not available for 'PROBLEM.INSTANCE_SEG.TYPE' = 'synapses'")
+    if cfg.PROBLEM.TYPE == "INSTANCE_SEG" and cfg.PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE:
+        raise ValueError(pre + "can not be used with 'PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE'")
+    if cfg.PROBLEM.TYPE == "DETECTION" and m2d3d.INPUT == "stacked_2d_images" and cfg.DATA.TEST.LOAD_GT:
+        raise ValueError(
+            pre + "with 'TEST.MODEL_2D_ON_3D.INPUT' = 'stacked_2d_images' can not be used in detection with "
+            "'DATA.TEST.LOAD_GT'"
+        )
+    if cfg.MODEL.SOURCE == "torchvision":
+        raise ValueError(pre + "can not be activated with TorchVision models")
+    if cfg.TEST.BY_CHUNKS.ENABLE:
+        raise ValueError(pre + "can not be used with 'TEST.BY_CHUNKS.ENABLE'")
+    if cfg.DATA.TEST.USE_VAL_AS_TEST:
+        raise ValueError(pre + "can not be used with 'DATA.TEST.USE_VAL_AS_TEST'")
+    if m2d3d.INPUT not in ["volumes", "stacked_2d_images"]:
+        raise ValueError("'TEST.MODEL_2D_ON_3D.INPUT' must be 'volumes' or 'stacked_2d_images'")
+    planes = list(m2d3d.PLANES)
+    if "xy" not in planes or len(set(planes)) != len(planes) or any(p not in ["xy", "xz", "yz"] for p in planes):
+        raise ValueError(
+            "'TEST.MODEL_2D_ON_3D.PLANES' must contain 'xy' and, optionally, 'xz' and 'yz' (no repeats). "
+            f"Given: {planes}"
+        )
+    if len(planes) > 1 and cfg.PROBLEM.TYPE == "SUPER_RESOLUTION":
+        raise ValueError("'TEST.MODEL_2D_ON_3D.PLANES' can only be ['xy'] in super-resolution")
+    if m2d3d.FUSION not in ["auto", "mean", "median", "max"]:
+        raise ValueError("'TEST.MODEL_2D_ON_3D.FUSION' must be one of ['auto', 'mean', 'median', 'max']")
+    if m2d3d.ANISOTROPY != -1 and m2d3d.ANISOTROPY <= 0:
+        raise ValueError("'TEST.MODEL_2D_ON_3D.ANISOTROPY' must be greater than 0, or -1 to take it from 'DATA.TEST.RESOLUTION'")
+    if m2d3d.DECODE not in ["auto", "3d", "per_slice"]:
+        raise ValueError("'TEST.MODEL_2D_ON_3D.DECODE' must be one of ['auto', '3d', 'per_slice']")
+    if m2d3d.DECODE != "auto" and cfg.PROBLEM.TYPE != "INSTANCE_SEG":
+        raise ValueError("'TEST.MODEL_2D_ON_3D.DECODE' can only be changed in instance segmentation")
+    if not (0 <= m2d3d.STITCH_THRESHOLD <= 1):
+        raise ValueError("'TEST.MODEL_2D_ON_3D.STITCH_THRESHOLD' must be in [0, 1]")
+    if cfg.PROBLEM.TYPE == "INSTANCE_SEG":
+        channels = list(cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS)
+        not_available = [c for c in channels if c in ["A", "R"] or c.startswith("E_")]
+        if not_available:
+            raise ValueError(pre + f"is not available for instance channels {not_available}")
+        not_3d = [c for c in channels if c in ["H", "V"]]
+        if len(planes) > 1 and not_3d:
+            raise ValueError(f"'TEST.MODEL_2D_ON_3D.PLANES' can only be ['xy'] with instance channels {not_3d}")
+        if m2d3d.DECODE == "3d" and (not_3d or ("Gv" in channels and len(planes) == 1)):
+            raise ValueError(
+                "'TEST.MODEL_2D_ON_3D.DECODE' can not be '3d' with instance channels "
+                f"{not_3d or ['Gv', 'Gh']}: use 'per_slice'"
+                + (" or add 'xz' and 'yz' to 'TEST.MODEL_2D_ON_3D.PLANES'" if not not_3d else "")
+            )
+
+
+def model_2d_on_3d_planes(cfg):
+    """
+    Planes the 2D model of a configuration can be applied to 3D images with (``TEST.MODEL_2D_ON_3D.INPUT`` 'volumes').
+
+    Parameters
+    ----------
+    cfg : yacs.config.CfgNode
+        Configuration of a 2D model.
+
+    Returns
+    -------
+    planes : list of list of str
+        Values ``TEST.MODEL_2D_ON_3D.PLANES`` can take: ``[]`` if the model can't be applied to 3D images,
+        ``[["xy"]]`` or ``[["xy"], ["xy", "xz", "yz"]]``.
+    """
+    valid = []
+    for planes in (["xy"], ["xy", "xz", "yz"]):
+        c = cfg.clone()
+        c.defrost()
+        c.TEST.MODEL_2D_ON_3D.ENABLE = True
+        c.TEST.MODEL_2D_ON_3D.INPUT = "volumes"
+        c.TEST.MODEL_2D_ON_3D.PLANES = planes
+        try:
+            check_model_2d_on_3d(c)
+        except ValueError:
+            continue
+        valid.append(planes)
+    return valid
+
+
 def check_configuration(cfg, jobname, check_data_paths=True):
     """
     Validate and update a BiaPy configuration object for workflow consistency.
@@ -1222,9 +1327,9 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             )
 
         for f in cfg.TEST.POST_PROCESSING.MEDIAN_FILTER_AXIS:
-            if cfg.PROBLEM.NDIM == "2D" and "z" in f and not cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
+            if cfg.PROBLEM.NDIM == "2D" and "z" in f and not cfg.TEST.MODEL_2D_ON_3D.ENABLE:
                 raise ValueError(
-                    "In 2D z axis filtering can not be done unless 'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' is selected. "
+                    "In 2D z axis filtering can not be done unless 'TEST.MODEL_2D_ON_3D.ENABLE' is selected. "
                     "So, please, remove it from 'TEST.POST_PROCESSING.MEDIAN_FILTER_AXIS'"
                 )
             if f not in ["xy", "yx", "zy", "yz", "zx", "xz", "z"]:
@@ -1267,8 +1372,8 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             raise ValueError("'PROBLEM.TRACKING.ENABLE' requires 'PROBLEM.INSTANCE_SEG.TYPE' = 'regular'")
         if not cfg.TEST.ENABLE:
             raise ValueError("'PROBLEM.TRACKING.ENABLE' requires 'TEST.ENABLE', as the linking is done in the test phase")
-        if cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-            raise ValueError("'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' can not be used with 'PROBLEM.TRACKING.ENABLE'")
+        if cfg.TEST.MODEL_2D_ON_3D.ENABLE:
+            raise ValueError("'TEST.MODEL_2D_ON_3D.ENABLE' can not be used with 'PROBLEM.TRACKING.ENABLE'")
         if cfg.PROBLEM.TRACKING.MASKS_PATH:
             if check_data_paths and not os.path.isdir(cfg.PROBLEM.TRACKING.MASKS_PATH):
                 raise ValueError(f"'PROBLEM.TRACKING.MASKS_PATH' not found: {cfg.PROBLEM.TRACKING.MASKS_PATH}")
@@ -1599,8 +1704,7 @@ def check_configuration(cfg, jobname, check_data_paths=True):
         if model_arch == "stunet":
             raise ValueError("'LOSS.CONTRAST.ENABLE' can not be used with 'MODEL.ARCHITECTURE' set to 'stunet'")
 
-    if cfg.TEST.ENABLE and cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK and cfg.PROBLEM.NDIM == "3D":
-        raise ValueError("'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' makes no sense when the problem is 3D. Disable it.")
+    check_model_2d_on_3d(cfg)
 
     if cfg.MODEL.SOURCE not in ["biapy", "bmz", "torchvision"]:
         raise ValueError("'MODEL.SOURCE' needs to be in ['biapy', 'bmz', 'torchvision']")
@@ -1616,8 +1720,6 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             )
         if cfg.TEST.AUGMENTATION:
             warnings.warn("'TEST.AUGMENTATION' is not available using TorchVision models")
-        if cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-            raise ValueError("'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' can not be activated with TorchVision models")
         if cfg.PROBLEM.NDIM == "3D":
             raise ValueError("TorchVision model's are only available for 2D images")
 
@@ -2045,10 +2147,10 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             )
 
         if cfg.PROBLEM.INSTANCE_SEG.WATERSHED.BY_2D_SLICES:
-            if cfg.PROBLEM.NDIM == "2D" and not cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
+            if cfg.PROBLEM.NDIM == "2D" and not cfg.TEST.MODEL_2D_ON_3D.ENABLE:
                 raise ValueError(
                     "'PROBLEM.INSTANCE_SEG.WATERSHED_BY_2D_SLICE' can only be activated when 'PROBLEM.NDIM' == 3D or "
-                    "in 2D when 'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' is enabled"
+                    "in 2D when 'TEST.MODEL_2D_ON_3D.ENABLE' is enabled"
                 )
         if cfg.MODEL.SOURCE == "torchvision":
             if cfg.MODEL.TORCHVISION_MODEL_NAME not in [
@@ -2678,11 +2780,11 @@ def check_configuration(cfg, jobname, check_data_paths=True):
                 cfg.PROBLEM.NDIM, dim_count, cfg.DATA.VAL.RESOLUTION
             )
         )
-    if cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK and cfg.PROBLEM.TYPE == "INSTANCE_SEG":
+    if cfg.TEST.MODEL_2D_ON_3D.ENABLE:
         if len(cfg.DATA.TEST.RESOLUTION) != 2 and len(cfg.DATA.TEST.RESOLUTION) != 3:
             raise ValueError(
                 "'DATA.TEST.RESOLUTION' needs to be a tuple with 2 or 3 values (both valid because "
-                "'TEST.ANALIZE_2D_IMGS_AS_3D_STACK' is activated in this case)".format(dim_count)
+                "'TEST.MODEL_2D_ON_3D.ENABLE' is activated in this case)"
             )
     else:
         if len(cfg.DATA.TEST.RESOLUTION) != 1 and len(cfg.DATA.TEST.RESOLUTION) != dim_count:
@@ -4192,6 +4294,11 @@ def convert_old_model_cfg_to_current_version(old_cfg: dict) -> dict:
             old_cfg["TEST"]["FULL_IMG"] = full_image
         if "EVALUATE" in old_cfg["TEST"]:
             del old_cfg["TEST"]["EVALUATE"]
+        if "ANALIZE_2D_IMGS_AS_3D_STACK" in old_cfg["TEST"]:
+            if old_cfg["TEST"].pop("ANALIZE_2D_IMGS_AS_3D_STACK"):
+                old_cfg["TEST"]["MODEL_2D_ON_3D"] = {
+                    **old_cfg["TEST"].get("MODEL_2D_ON_3D", {}), "ENABLE": True, "INPUT": "stacked_2d_images"
+                }
         if "DET_IGNORE_POINTS_OUTSIDE_BOX" in old_cfg["TEST"]:
             old_cfg["TEST"]["EVAL_BORDER_CROP"] = old_cfg["TEST"]["DET_IGNORE_POINTS_OUTSIDE_BOX"]
             del old_cfg["TEST"]["DET_IGNORE_POINTS_OUTSIDE_BOX"]

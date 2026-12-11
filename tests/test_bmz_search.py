@@ -50,3 +50,29 @@ def test_unreadable_cache(monkeypatch, tmp_path):
     cache.write_text("{not json")
     checked = _zoo(monkeypatch, {"good": 1})
     assert len(bmz_search.list_compatible_bmz_models(cache=str(cache))) == 1 and checked == ["good"]
+
+
+def test_2d_models_for_3d_images(monkeypatch):
+    """With with_2d_models, a 3D search also lists the 2D models TEST.MODEL_2D_ON_3D can apply, after the 3D ones."""
+    models = [{"nickname": n, "raw": {"last_modified": 1, "manifest": {"name": n}}} for n in ("a2d", "b3d", "c2d_aff")]
+    monkeypatch.setattr(bmz_search, "find_bmz_models", lambda: models)
+    specs = []
+
+    def check(model, workflow_specs=None):
+        specs.append(workflow_specs["ndim"])
+        n = model["nickname"]
+        ndim = "3D" if n == "b3d" else "2D"
+        if workflow_specs["ndim"] not in ("all", ndim):
+            return {"error": True, "reason_message": "other dims", "opts": {}, "workflow_info": {}}
+        channels = ["A"] if n == "c2d_aff" else ["F", "Gv", "Gh"]
+        return {"error": False, "reason_message": "", "workflow_info": {"workflow_type": "INSTANCE_SEG", "ndim": ndim},
+                "opts": {"DATA.PATCH_SIZE": (64, 64, 1), "PROBLEM.INSTANCE_SEG.DATA_CHANNELS": channels}}
+
+    monkeypatch.setattr(bmz_search, "check_bmz_model_compatibility", check)
+    assert [m["nickname"] for m in bmz_search.list_compatible_bmz_models(workflow="INSTANCE_SEG", ndim="3D")] == ["b3d"]
+    reasons = {}
+    found = bmz_search.list_compatible_bmz_models(
+        workflow="INSTANCE_SEG", ndim="3D", with_2d_models=True, callback=lambda d, t, i, n, r: reasons.update({n: r}))
+    assert [(m["nickname"], m.get("model_2d_on_3d", False)) for m in found] == [("b3d", False), ("a2d", True)]
+    assert "can't be applied to 3D images" in reasons["c2d_aff"]
+    assert specs[-1] == "all"

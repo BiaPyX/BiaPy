@@ -469,7 +469,7 @@ def crop_3D_data_with_overlap(
     if len(vol_shape) != 4:
         raise ValueError("vol_shape expected to be of length 4, given {}".format(vol_shape))
     for i, p in enumerate(padding):
-        if p >= vol_shape[i] // 2:
+        if p > 0 and p >= vol_shape[i] // 2:
             raise ValueError(
                 "'Padding' can not be greater than half of 'vol_shape'. Max value for the given input shape {} is {}".format(
                     vol_shape, ((vol_shape[0] // 2) - 1, (vol_shape[1] // 2) - 1, (vol_shape[2] // 2) - 1)

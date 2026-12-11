@@ -341,12 +341,35 @@ def build_config_from_answers(answers):
     # Asked only for denoising, but it may remain answered after switching to another workflow
     if biapy_cfg.get("PROBLEM.TYPE") != "DENOISING":
         biapy_cfg.pop("PROBLEM.DENOISING.LOAD_GT_DATA", None)
+    # 2D model on 3D data: its answers may remain after changing the dimensions or the workflow
+    m2d3d = "TEST.MODEL_2D_ON_3D."
+    if biapy_cfg.get(m2d3d + "ENABLE") is not True:
+        for k in [k for k in biapy_cfg if k.startswith(m2d3d)]:
+            del biapy_cfg[k]
+    else:
+        if biapy_cfg.get(m2d3d + "INPUT") != "volumes" or biapy_cfg.get("PROBLEM.TYPE") == "SUPER_RESOLUTION":
+            biapy_cfg.pop(m2d3d + "PLANES", None)
+        if biapy_cfg.get("PROBLEM.TYPE") == "CLASSIFICATION":
+            raise WizardError(
+                "A 2D model can't classify 3D images or 2D images stacked as a volume: answer '2D images' or '3D "
+                "images' in the 'Dimensions' question."
+            )
+        if (
+            biapy_cfg.get("PROBLEM.TYPE") == "DETECTION"
+            and biapy_cfg.get(m2d3d + "INPUT") == "stacked_2d_images"
+            and biapy_cfg.get("TEST.ENABLE")
+            and biapy_cfg.get("DATA.TEST.LOAD_GT")
+        ):
+            raise WizardError(
+                "The points of the test images can't be compared with the volume their predictions are stacked into: "
+                "answer that the test images have no ground truth, or '2D images' in the 'Dimensions' question."
+            )
     # Tracking is done in the test phase: a training-only job just trains the instance segmentation model
     if (
         biapy_cfg.get("PROBLEM.TRACKING.ENABLE") is True
         and biapy_cfg.get("PROBLEM.TYPE") == "INSTANCE_SEG"
         and biapy_cfg.get("TEST.ENABLE") is True
-        and not biapy_cfg.get("TEST.ANALIZE_2D_IMGS_AS_3D_STACK")
+        and not biapy_cfg.get("TEST.MODEL_2D_ON_3D.ENABLE")
     ):
         # trackastra_general_2d is 2D only
         biapy_cfg["PROBLEM.TRACKING.LINKER_MODEL"] = (

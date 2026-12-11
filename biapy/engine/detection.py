@@ -39,6 +39,7 @@ from biapy.engine.metrics import (
     detection_loss,
 )
 from biapy.data.pre_processing import create_detection_masks
+from biapy.engine.workflow_utils.model_2d_on_3d import test_cfg_3d
 from biapy.engine.base_workflow import Base_Workflow
 from biapy.data.data_3D_manipulation import order_dimensions, looks_like_hdf5
 from biapy.data.data_manipulation import save_tif, decide_dtype
@@ -1335,7 +1336,9 @@ class Detection_Workflow(Base_Workflow):
                     )
                     create_mask = True
             if create_mask:
-                create_detection_masks(self.cfg, data_type="test")
+                # The test data of TEST.MODEL_2D_ON_3D is 3D
+                test_cfg = test_cfg_3d(self.cfg) if self.cfg.TEST.MODEL_2D_ON_3D.ENABLE else self.cfg
+                create_detection_masks(test_cfg, data_type="test")
 
         if is_dist_avail_and_initialized():
             dist.barrier()

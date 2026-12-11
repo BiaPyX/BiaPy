@@ -237,6 +237,11 @@
      "train_channels",
      "POSITIONAL_OR_KEYWORD",
      true
+    ],
+    [
+     "test_input",
+     "POSITIONAL_OR_KEYWORD",
+     true
     ]
    ]
   },

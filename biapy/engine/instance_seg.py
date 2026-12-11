@@ -62,6 +62,7 @@ from biapy.data.ome_zarr import open_array, resolve_axes, ngff_axes_order
 from biapy.engine.base_workflow import Base_Workflow
 from biapy.utils.util import PhaseProgress
 from biapy.engine.workflow_utils.cellpose import CellposeTestPhaseMixin
+from biapy.engine.workflow_utils.model_2d_on_3d import stitch_slices
 from biapy.utils.misc import (
     is_main_process,
     is_dist_avail_and_initialized,
@@ -167,18 +168,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             self.all_class_stats_merge_patches_post = []
             self.stats["class_stats_merge_patches"] = None
             self.stats["class_stats_merge_patches_post"] = None
-
-        # As 3D stack
-        self.all_matching_stats_as_3D_stack = []
-        self.all_matching_stats_as_3D_stack_post = []
-        self.stats["inst_stats_as_3D_stack"] = None
-        self.stats["inst_stats_as_3D_stack_post"] = None
-        # Multi-head: instances + classification
-        if self.separated_class_channel:
-            self.all_class_stats_as_3D_stack = []
-            self.all_class_stats_as_3D_stack_post = []
-            self.stats["class_stats_as_3D_stack"] = None
-            self.stats["class_stats_as_3D_stack_post"] = None
 
         # Full image
         self.all_matching_stats = []
@@ -726,6 +715,11 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         """
         assert pred.ndim == 4, f"Expected 4D pred, got shape {pred.shape}"
 
+        if self._m2d3d_active() and self._m2d3d_decode() == "per_slice":
+            with self._m2d3d_view("2d"):
+                labels = [self._create_instance_labels(pred[z : z + 1]) for z in range(pred.shape[0])]
+            return stitch_slices(np.concatenate(labels), self.cfg.TEST.MODEL_2D_ON_3D.STITCH_THRESHOLD)
+
         # If the test input was rescaled, the flows were already resized back to native in
         # process_test_sample, so pred is native here; we only need the fact of the rescale and the
         # native per-image diameter to set the niter rule below.
@@ -1096,7 +1090,11 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             print("Calculating matching stats . . .")
 
             # Need to load instance labels, as Y are binary channels used for IoU calculation
-            if self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK and len(self.test_filenames) == pred_labels.shape[0]:
+            if (
+                self.cfg.TEST.MODEL_2D_ON_3D.ENABLE
+                and self.cfg.TEST.MODEL_2D_ON_3D.INPUT == "stacked_2d_images"
+                and len(self.test_filenames) == pred_labels.shape[0]
+            ):
                 del self.current_sample["Y"]
                 _Y = np.zeros(pred_labels.shape, dtype=pred_labels.dtype)
                 for i in range(len(self.test_filenames)):
@@ -1728,41 +1726,40 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         if pred.shape[0] == 1:
             if self.cfg.PROBLEM.NDIM == "3D":
                 pred = pred[0]
-            if not self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-                if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
-                    r, r_post, rcls, rcls_post = self.instance_seg_process(
-                        pred,
-                        [self.current_sample["X_filename"]],
-                        self.cfg.PATHS.RESULT_DIR.PER_IMAGE_INSTANCES,
-                        self.cfg.PATHS.RESULT_DIR.PER_IMAGE_POST_PROCESSING,
-                    )
-                    if r:
-                        self.all_matching_stats_merge_patches.append(r)
-                        for i, r_per_th in enumerate(r):
-                            prefix = str(r_per_th['thresh']) + " TH " if 'thresh' in r_per_th else f"TH{i} "
-                            for mkey in ['fp','tp','fn','precision','recall','accuracy','f1','n_true','n_pred','mean_true_score','mean_matched_score','panoptic_quality']:
-                                if mkey in r_per_th:
-                                    self.current_sample_metrics[prefix + mkey] = r_per_th[mkey]
-                    if r_post:
-                        self.all_matching_stats_merge_patches_post.append(r_post)
-                        for i, r_per_th in enumerate(r_post):
-                            prefix = str(r_per_th['thresh']) + " TH (post)" if 'thresh' in r_per_th else f"TH{i} (post) "
-                            for mkey in ['fp','tp','fn','precision','recall','accuracy','f1','n_true','n_pred','mean_true_score','mean_matched_score','panoptic_quality']:
-                                if mkey in r_per_th:
-                                    self.current_sample_metrics[prefix + mkey] = r_per_th[mkey]
-                    if rcls:
-                        self.all_class_stats_merge_patches.append(rcls)
-                        self.current_sample_metrics["class iou"] = rcls
-                    if rcls_post:
-                        self.all_class_stats_merge_patches_post.append(rcls_post)
-                        self.current_sample_metrics["class iou (post)"] = rcls_post
-                else:  # synapses
-                    self.synapse_seg_process(
-                        pred,
-                        [self.current_sample["X_filename"]],
-                        self.cfg.PATHS.RESULT_DIR.PER_IMAGE_INSTANCES,
-                        self.cfg.PATHS.RESULT_DIR.PER_IMAGE_POST_PROCESSING,
-                    )
+            if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
+                r, r_post, rcls, rcls_post = self.instance_seg_process(
+                    pred,
+                    [self.current_sample["X_filename"]],
+                    self.cfg.PATHS.RESULT_DIR.PER_IMAGE_INSTANCES,
+                    self.cfg.PATHS.RESULT_DIR.PER_IMAGE_POST_PROCESSING,
+                )
+                if r:
+                    self.all_matching_stats_merge_patches.append(r)
+                    for i, r_per_th in enumerate(r):
+                        prefix = str(r_per_th['thresh']) + " TH " if 'thresh' in r_per_th else f"TH{i} "
+                        for mkey in ['fp','tp','fn','precision','recall','accuracy','f1','n_true','n_pred','mean_true_score','mean_matched_score','panoptic_quality']:
+                            if mkey in r_per_th:
+                                self.current_sample_metrics[prefix + mkey] = r_per_th[mkey]
+                if r_post:
+                    self.all_matching_stats_merge_patches_post.append(r_post)
+                    for i, r_per_th in enumerate(r_post):
+                        prefix = str(r_per_th['thresh']) + " TH (post)" if 'thresh' in r_per_th else f"TH{i} (post) "
+                        for mkey in ['fp','tp','fn','precision','recall','accuracy','f1','n_true','n_pred','mean_true_score','mean_matched_score','panoptic_quality']:
+                            if mkey in r_per_th:
+                                self.current_sample_metrics[prefix + mkey] = r_per_th[mkey]
+                if rcls:
+                    self.all_class_stats_merge_patches.append(rcls)
+                    self.current_sample_metrics["class iou"] = rcls
+                if rcls_post:
+                    self.all_class_stats_merge_patches_post.append(rcls_post)
+                    self.current_sample_metrics["class iou (post)"] = rcls_post
+            else:  # synapses
+                self.synapse_seg_process(
+                    pred,
+                    [self.current_sample["X_filename"]],
+                    self.cfg.PATHS.RESULT_DIR.PER_IMAGE_INSTANCES,
+                    self.cfg.PATHS.RESULT_DIR.PER_IMAGE_POST_PROCESSING,
+                )
         else:
             raise NotImplementedError
 
@@ -2577,61 +2574,30 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         if pred.shape[0] == 1:
             if self.cfg.PROBLEM.NDIM == "3D":
                 pred = pred[0]
-            if not self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-                if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
-                    r, r_post, rcls, rcls_post = self.instance_seg_process(
-                        pred,
-                        [self.current_sample["X_filename"]],
-                        self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_INSTANCES,
-                        self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_POST_PROCESSING,
-                    )
-                    if r:
-                        self.all_matching_stats.append(r)
-                    if r_post:
-                        self.all_matching_stats_post.append(r_post)
-                    if rcls:
-                        self.all_class_stats.append(rcls)
-                    if rcls_post:
-                        self.all_class_stats_post.append(rcls_post)
-                else:  # synapses
-                    self.synapse_seg_process(
-                        pred,
-                        [self.current_sample["X_filename"]],
-                        self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_INSTANCES,
-                        self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_POST_PROCESSING,
-                    )
-        else:
-            raise NotImplementedError
-
-    def after_all_images(self):
-        """Execute steps needed after predicting all images."""
-        super().after_all_images()
-        assert isinstance(self.all_pred, list) and isinstance(self.all_gt, list)
-        if self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-            print("Analysing all images as a 3D stack . . .")
-            self.all_pred = np.concatenate(self.all_pred)
             if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
                 r, r_post, rcls, rcls_post = self.instance_seg_process(
-                    self.all_pred,
-                    ["3D_stack_instances.tif"],
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK,
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK_POST_PROCESSING,
+                    pred,
+                    [self.current_sample["X_filename"]],
+                    self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_INSTANCES,
+                    self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_POST_PROCESSING,
                 )
                 if r:
-                    self.all_matching_stats_as_3D_stack.append(r)
+                    self.all_matching_stats.append(r)
                 if r_post:
-                    self.all_matching_stats_as_3D_stack_post.append(r_post)
+                    self.all_matching_stats_post.append(r_post)
                 if rcls:
-                    self.all_class_stats_as_3D_stack.append(rcls)
+                    self.all_class_stats.append(rcls)
                 if rcls_post:
-                    self.all_class_stats_as_3D_stack_post.append(rcls_post)
+                    self.all_class_stats_post.append(rcls_post)
             else:  # synapses
                 self.synapse_seg_process(
-                    self.all_pred,
-                    ["3D_stack_instances.tif"],
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK,
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK_POST_PROCESSING,
+                    pred,
+                    [self.current_sample["X_filename"]],
+                    self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_INSTANCES,
+                    self.cfg.PATHS.RESULT_DIR.FULL_IMAGE_POST_PROCESSING,
                 )
+        else:
+            raise NotImplementedError
 
     def normalize_stats(self, image_counter):
         """
@@ -2653,13 +2619,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                         self.cfg.TEST.MATCHING_STATS_THS,
                         by_image=self.cfg.TEST.MATCHING_STATS_BY_IMAGE,
                     )
-                # As 3D stack
-                if len(self.all_matching_stats_as_3D_stack) > 0:
-                    self.stats["inst_stats_as_3D_stack"] = wrapper_matching_dataset_lazy(
-                        self.all_matching_stats_as_3D_stack,
-                        self.cfg.TEST.MATCHING_STATS_THS,
-                        by_image=self.cfg.TEST.MATCHING_STATS_BY_IMAGE,
-                    )
                 # Full image
                 if len(self.all_matching_stats) > 0:
                     self.stats["inst_stats"] = wrapper_matching_dataset_lazy(
@@ -2672,13 +2631,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                     if len(self.all_matching_stats_merge_patches_post) > 0:
                         self.stats["inst_stats_merge_patches_post"] = wrapper_matching_dataset_lazy(
                             self.all_matching_stats_merge_patches_post,
-                            self.cfg.TEST.MATCHING_STATS_THS,
-                            by_image=self.cfg.TEST.MATCHING_STATS_BY_IMAGE,
-                        )
-                    # As 3D stack
-                    if len(self.all_matching_stats_as_3D_stack_post) > 0:
-                        self.stats["inst_stats_as_3D_stack_post"] = wrapper_matching_dataset_lazy(
-                            self.all_matching_stats_as_3D_stack_post,
                             self.cfg.TEST.MATCHING_STATS_THS,
                             by_image=self.cfg.TEST.MATCHING_STATS_BY_IMAGE,
                         )
@@ -2695,9 +2647,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                     # Merge patches
                     if len(self.all_class_stats_merge_patches) > 0:
                         self.stats["class_stats_merge_patches"] = np.mean(self.all_class_stats_merge_patches)
-                    # As 3D stack
-                    if len(self.all_class_stats_as_3D_stack) > 0:
-                        self.stats["class_stats_as_3D_stack"] = np.mean(self.all_class_stats_as_3D_stack)
                     # Full image
                     if len(self.all_class_stats) > 0:
                         self.stats["class_stats"] = np.mean(self.all_class_stats)
@@ -2708,9 +2657,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                             self.stats["class_stats_merge_patches_post"] = np.mean(
                                 self.all_class_stats_merge_patches_post
                             )
-                        # As 3D stack
-                        if len(self.all_class_stats_as_3D_stack_post) > 0:
-                            self.stats["class_stats_as_3D_stack_post"] = np.mean(self.all_class_stats_as_3D_stack_post)
                         # Full image
                         if len(self.all_class_stats_post) > 0:
                             self.stats["class_stats_post"] = np.mean(self.all_class_stats_post)
@@ -2737,10 +2683,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                         if self.stats["inst_stats_merge_patches"]:
                             print("      Merge patches:")
                             print(f"      {self.stats['inst_stats_merge_patches'][i]}")
-                        # As 3D stack
-                        if self.stats["inst_stats_as_3D_stack"]:
-                            print("      As 3D stack:")
-                            print(f"      {self.stats['inst_stats_as_3D_stack'][i]}")
                         # Full image
                         if self.stats["inst_stats"]:
                             print("      Full image:")
@@ -2751,10 +2693,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                             if self.stats["inst_stats_merge_patches_post"]:
                                 print("      Merge patches (post-processing):")
                                 print(f"      {self.stats['inst_stats_merge_patches_post'][i]}")
-                            # As 3D stack
-                            if self.stats["inst_stats_as_3D_stack_post"]:
-                                print("      As 3D stack (post-processing):")
-                                print(f"      {self.stats['inst_stats_as_3D_stack_post'][i]}")
                             # Full image
                             if self.stats["inst_stats_post"]:
                                 print("      Full image (post-processing):")
@@ -2765,9 +2703,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                             # Merge patches
                             if self.stats["class_stats_merge_patches"]:
                                 print(f"      Merge patches classification IoU: {self.stats['class_stats_merge_patches']}")
-                            # As 3D stack
-                            if self.stats["class_stats_as_3D_stack"]:
-                                print(f"      As 3D stack classification IoU: {self.stats['class_stats_as_3D_stack']}")
                             # Full image
                             if self.stats["class_stats"]:
                                 print(f"      Full image classification IoU: {self.stats['class_stats']}")
@@ -2777,11 +2712,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                                 if self.stats["class_stats_merge_patches_post"]:
                                     print(
                                         f"      Merge patches classification IoU (post-processing): {self.stats['class_stats_merge_patches_post']}"
-                                    )
-                                # As 3D stack
-                                if self.stats["class_stats_as_3D_stack_post"]:
-                                    print(
-                                        f"      As 3D stack classification IoU (post-processing): {self.stats['class_stats_as_3D_stack_post']}"
                                     )
                                 # Full image
                                 if self.stats["class_stats_post"]:

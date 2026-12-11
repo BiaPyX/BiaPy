@@ -1,4 +1,4 @@
-"""BiaPy.predict's progress: reported after each step of the patches' prediction (predict_batches_in_test)."""
+"""BiaPy.predict: progress reported after each step of the patches' prediction (predict_batches_in_test), and its checks."""
 
 from types import SimpleNamespace
 
@@ -25,3 +25,16 @@ def test_progress_after_each_batch():
 
     wf.test_progress = None
     Base_Workflow.predict_batches_in_test(wf, x, None)
+
+
+def test_predict_without_gt_when_loading_gt():
+    import pytest
+    from yacs.config import CfgNode as CN
+
+    from biapy._biapy import BiaPy
+
+    cfg = CN({"DATA": {"TEST": {"LOAD_GT": True, "USE_VAL_AS_TEST": False}},
+              "PROBLEM": {"TYPE": "SEMANTIC_SEG", "SELF_SUPERVISED": {"PRETEXT_TASK": "crappify"}}})
+    bp = SimpleNamespace(cfg=cfg, workflow=SimpleNamespace(use_gt=True))
+    with pytest.raises(ValueError, match="'DATA.TEST.LOAD_GT' is enabled, so predict\\(\\) needs the ground truth"):
+        BiaPy.predict(bp, np.zeros((8, 8, 1)))

@@ -113,6 +113,16 @@ def plan_inference(cfg, sample_info, lines, ram_bytes=None):
     fp = common.fingerprint(sample_info, "DATA.TEST.PATH", "images")
     if fp is None:
         return None
+    m2d3d = cfg["TEST"].get("MODEL_2D_ON_3D") or {}
+    if m2d3d.get("ENABLE") and len(m2d3d.get("PLANES") or ["xy"]) > 1 and len(fp["median_shape"]) == 3:
+        # Z/XY ratio, to resize the XZ and YZ slices
+        spacing, source = common.choose_spacing(fp, None, 3)
+        cfg["DATA"].setdefault("TEST", {})["RESOLUTION"] = str(tuple(round(s / spacing[-1], 3) for s in spacing))
+        lines.append(
+            "Test: the 2D model is applied to the XY, XZ and YZ slices of the volumes; voxel spacing {} ({})".format(
+                common.fmt(spacing), source
+            )
+        )
     ram = host_ram_bytes() if ram_bytes is None else ram_bytes
     if not ram:
         lines.append("Test: the memory of this computer could not be read, so the test images are predicted whole")
@@ -127,11 +137,15 @@ def plan_inference(cfg, sample_info, lines, ram_bytes=None):
     out_ch = common.output_channels(cfg)
     # How much the patches overlap: the patch size and test padding are set by now (planned, from the checkpoint...)
     n = len(shape)
+    if (cfg.get("TEST", {}).get("MODEL_2D_ON_3D") or {}).get("ENABLE") and cfg["PROBLEM"]["NDIM"] == "2D":
+        n = 2  # 3D test data, predicted by 2D patches of its slices
     patch = _tuple(cfg["DATA"].get("PATCH_SIZE"), n, default=None)
     factor = 1.0
     if patch and all(p is not None and p > 0 for p in patch):
         test_data = cfg["DATA"].get("TEST", {})
-        factor = patch_factor(shape, patch, _tuple(test_data.get("PADDING"), n), _tuple(test_data.get("OVERLAP"), n))
+        factor = patch_factor(
+            shape[-n:], patch, _tuple(test_data.get("PADDING"), n), _tuple(test_data.get("OVERLAP"), n)
+        )
     size = "largest test image {} with {} channel{} ({:.2g} GB)".format(
         common.fmt(shape), in_ch, "s" if in_ch > 1 else "", image_bytes / 1e9
     )

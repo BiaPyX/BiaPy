@@ -182,7 +182,7 @@ def ome_zarr_labels(folder):
 
 
 def check_folder(folder, key, workflow, ndim, progress=None, percentage=100, data_path="", tracking=False,
-                 train_channels=None):
+                 train_channels=None, test_input=None):
     """
     Checks the data of a folder selected in the wizard.
 
@@ -211,6 +211,9 @@ def check_folder(folder, key, workflow, ndim, progress=None, percentage=100, dat
     train_channels : int, optional
         Channels of the training images, when checking other raw images (e.g. the test ones): the model takes that
         number of channels, so they must have it too. None: not compared.
+    test_input : str, optional
+        ``TEST.MODEL_2D_ON_3D.INPUT`` when a 2D model is applied to 3D test data (``TEST.MODEL_2D_ON_3D.ENABLE``):
+        with "volumes" the test folders are checked as 3D. None: as ``ndim``.
 
     Returns
     -------
@@ -222,7 +225,7 @@ def check_folder(folder, key, workflow, ndim, progress=None, percentage=100, dat
         * ``sample_info``: ``dir_name`` (``key``), the folder's ``fingerprint`` and, for raw images, the label
           images of the OME-Zarr images (``ome_zarr_labels``).
     """
-    is_3d = ndim == "3D"
+    is_3d = ndim == "3D" or (test_input == "volumes" and key.startswith("DATA.TEST."))
     is_gt = "GT_PATH" in key
     print(f"Checking data in {folder}", flush=True)
     if not os.path.isdir(folder):

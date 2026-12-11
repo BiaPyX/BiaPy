@@ -112,6 +112,7 @@ pytest tests/test_mcp.py -q                # run_subcommand and the MCP server's
 pytest tests/test_vit_backbones.py -q      # every ViT backbone/architecture combination, built on 'meta' device
 pytest tests/test_patch_sampling.py -q     # foreground oversampling (biapy/data/patch_sampling.py)
 pytest tests/test_tta_equivariance.py -q   # instance representations/channels and TTA (data/post_processing/tta.py)
+pytest tests/test_model_2d_on_3d.py -q     # 2D models on 3D data (TEST.MODEL_2D_ON_3D): plane fusion, stitching, config checks
 ```
 
 Do NOT run these unless explicitly asked; they need a GPU:

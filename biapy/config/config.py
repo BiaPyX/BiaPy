@@ -2387,8 +2387,35 @@ class Config:
         # this set automatically (e.g. 3D StarDist rays, or EmbedSeg on anisotropic data); the
         # orientations actually used are printed once at the start of inference.
         _C.TEST.AUGMENTATION_GROUP = "auto"
-        # Stack 2D images into a 3D image and then process it entirely instead of going image per image
-        _C.TEST.ANALIZE_2D_IMGS_AS_3D_STACK = False
+        # Apply a 2D model (PROBLEM.NDIM = '2D') to 3D test data: the model predicts 2D slices and the results are
+        # processed as 3D (post-processing, instances, points and metrics). Test phase only. Not available for
+        # CLASSIFICATION, tracking, synapses, instance channels 'A', 'R' and 'E_*', TorchVision models and
+        # TEST.BY_CHUNKS. TEST.FULL_IMG is not used: each slice is predicted by patches.
+        _C.TEST.MODEL_2D_ON_3D = CN()
+        _C.TEST.MODEL_2D_ON_3D.ENABLE = False
+        # Where the 3D data comes from:
+        #   * "volumes": each test image is a 3D image.
+        #   * "stacked_2d_images": the 2D test images, sorted by name, are the z slices of one 3D image. Its results go
+        #     to the 'as_3d_stack*' folders.
+        _C.TEST.MODEL_2D_ON_3D.INPUT = "volumes"
+        # Planes the model is applied to: ["xy"], or ["xy", "xz", "yz"] to also predict the slices along y and x and
+        # combine the three predictions (as Cellpose's 3D mode). "xz"/"yz" are not available in SUPER_RESOLUTION, nor
+        # for instance channels 'H' and 'V'.
+        _C.TEST.MODEL_2D_ON_3D.PLANES = ["xy"]
+        # How the predictions of the planes are combined, channel by channel: "mean", "median" or "max". "auto" is
+        # "mean". Not used with one plane. Flow channels ('Gv', 'Gh') are averaged per axis, giving also 'Gz'.
+        _C.TEST.MODEL_2D_ON_3D.FUSION = "auto"
+        # Z/XY voxel size ratio. Before predicting the "xz"/"yz" planes z is resized by it, and back after. -1 takes
+        # it from DATA.TEST.RESOLUTION ((z, y, x); 1 if it has only (y, x)).
+        _C.TEST.MODEL_2D_ON_3D.ANISOTROPY = -1.0
+        # INSTANCE_SEG only. How the instances are created:
+        #   * "3d": on the whole 3D prediction.
+        #   * "per_slice": on each z slice, as in 2D, and then linked across z (see STITCH_THRESHOLD).
+        #   * "auto": "3d" when all the channels can be processed in 3D (those of the watershed, and the flows
+        #     when "xz"/"yz" give 'Gz'); "per_slice" otherwise.
+        _C.TEST.MODEL_2D_ON_3D.DECODE = "auto"
+        # With DECODE "per_slice": minimum IoU between two instances of consecutive slices to give them the same id.
+        _C.TEST.MODEL_2D_ON_3D.STITCH_THRESHOLD = 0.25
         # Whether to reuse the existing ones (from file) or calculate predictions using the model
         _C.TEST.REUSE_PREDICTIONS = False
         # If PROBLEM.NDIM = '2D' this can be activated to process each image entirely instead of patch by patch. Only can be done
@@ -2594,7 +2621,7 @@ class Config:
         #   * 'zy' or 'yz': to apply the filter in y and z axes together
         #   * 'zx' or 'xz': to apply the filter in x and z axes together
         #   * 'z': to apply the filter only in z axis
-        # Those filter that imply 'z' axis are going to be applied only in 3D or in 2D if TEST.ANALIZE_2D_IMGS_AS_3D_STACK is selected
+        # Those filter that imply 'z' axis are going to be applied only in 3D or in 2D if TEST.MODEL_2D_ON_3D is enabled
         _C.TEST.POST_PROCESSING.MEDIAN_FILTER_AXIS = []
         _C.TEST.POST_PROCESSING.MEDIAN_FILTER_SIZE = []
 
@@ -2758,6 +2785,7 @@ class Config:
         _C.PATHS.RESULT_DIR.AS_3D_STACK_POST_PROCESSING = os.path.join(
             _C.PATHS.RESULT_DIR.PATH, "as_3d_stack_post_processing"
         )
+        _C.PATHS.RESULT_DIR.AS_3D_STACK_INSTANCES = os.path.join(_C.PATHS.RESULT_DIR.PATH, "as_3d_stack_instances")
         _C.PATHS.RESULT_DIR.DET_LOCAL_MAX_COORDS_CHECK = os.path.join(
             _C.PATHS.RESULT_DIR.PATH, "per_image_local_max_check"
         )

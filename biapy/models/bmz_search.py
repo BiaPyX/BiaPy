@@ -159,7 +159,7 @@ def bmz_model_info(model: Dict, compat: Dict) -> Dict:
 def _sort_key(info: Dict):
     """Grouped by representation (alphabetically, those that are not one of the Wizard's last), then by nickname."""
     label = representation_label(info)
-    return (not label, not info.get("representation"), label.lower(), info["nickname"])
+    return (info.get("model_2d_on_3d", False), not label, not info.get("representation"), label.lower(), info["nickname"])
 
 
 # Version of the cache file of CompatibilityCache: change it when what is stored changes
@@ -250,6 +250,7 @@ def list_compatible_bmz_models(
     max_workers: int = 8,
     callback: Optional[Callable[[int, int, Optional[Dict], str, str], None]] = None,
     cache: Optional[str] = None,
+    with_2d_models: bool = False,
 ) -> List[Dict]:
     """
     The models of the BioImage Model Zoo that BiaPy can use for a workflow.
@@ -288,13 +289,18 @@ def list_compatible_bmz_models(
         JSON file where the checks are kept (see :class:`CompatibilityCache`): the next search only checks the models
         that are new or changed. ``None`` checks every model.
 
+    with_2d_models : bool
+        With ``ndim`` "3D", also the 2D models that ``TEST.MODEL_2D_ON_3D`` can apply to 3D images, with
+        ``model_2d_on_3d`` True in their entry.
+
     Returns
     -------
     models : list of dict
-        The compatible models (see :func:`bmz_model_info`), grouped by instance representation and then sorted by
-        nickname.
+        The compatible models (see :func:`bmz_model_info`), the 2D ones of ``with_2d_models`` last, grouped by instance
+        representation and then sorted by nickname.
     """
-    workflow_specs = {"workflow_type": workflow, "ndim": ndim, "nclasses": nclasses}
+    with_2d_models = with_2d_models and ndim == "3D" and workflow != "CLASSIFICATION"
+    workflow_specs = {"workflow_type": workflow, "ndim": "all" if with_2d_models else ndim, "nclasses": nclasses}
     models = find_bmz_models()
     total = len(models)
     checks = CompatibilityCache(cache) if cache else None
@@ -313,7 +319,14 @@ def list_compatible_bmz_models(
         model_channels = compat["opts"]["DATA.PATCH_SIZE"][-1]
         if nchannels != "all" and model_channels != int(nchannels):
             return nickname, None, "it expects images with {} channel(s), not {}".format(model_channels, nchannels)
-        return nickname, bmz_model_info(model, compat), ""
+        info = bmz_model_info(model, compat)
+        if with_2d_models and info["ndim"] == "2D":
+            not_3d = [c for c in info.get("channels", []) if c in ("A", "R") or c.startswith("E_")]
+            if not_3d or compat["opts"].get("PROBLEM.INSTANCE_SEG.TYPE") == "synapses":
+                return nickname, None, "it is 2D and its outputs ({}) can't be applied to 3D images".format(
+                    ", ".join(not_3d) or "synapses")
+            info["model_2d_on_3d"] = True
+        return nickname, info, ""
 
     bar = None
     if progress:

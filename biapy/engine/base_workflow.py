@@ -116,9 +116,10 @@ from biapy.data.generators.chunked_test_pair_data_generator import chunked_test_
 from biapy.engine.chunked_tiles import ChunkedTileProcessor
 from biapy.data.dataset import PatchCoords
 from biapy.models.memory_bank import MemoryBank
+from biapy.engine.workflow_utils.model_2d_on_3d import Model2DOn3DMixin
 
 
-class Base_Workflow(metaclass=ABCMeta):
+class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
     """
     Base workflow class. A new workflow should extend this class.
 
@@ -186,7 +187,6 @@ class Base_Workflow(metaclass=ABCMeta):
         self.cross_val_samples_ids = None
         self.post_processing = {}
         self.post_processing["per_image"] = False
-        self.post_processing["as_3D_stack"] = False
         self.model = None
         self.model_build_kwargs = None
         self.checkpoint_path = None
@@ -233,10 +233,6 @@ class Base_Workflow(metaclass=ABCMeta):
         # Merging the image
         self.stats["merge_patches"] = {}
         self.stats["merge_patches_post"] = {}
-
-        # As 3D stack
-        self.stats["as_3D_stack"] = {}
-        self.stats["as_3D_stack_post"] = {}
 
         # Full image
         self.stats["full_image"] = {}
@@ -287,13 +283,7 @@ class Base_Workflow(metaclass=ABCMeta):
 
         # Test variables
         if self.cfg.TEST.POST_PROCESSING.MEDIAN_FILTER:
-            if self.cfg.PROBLEM.NDIM == "2D":
-                if self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-                    self.post_processing["as_3D_stack"] = True
-                else:
-                    self.post_processing["per_image"] = True
-            else:
-                self.post_processing["per_image"] = True
+            self.post_processing["per_image"] = True
 
         # Define permute shapes to pass from Numpy axis order (Y,X,C) to Pytorch's (C,Y,X)
         self.axes_order = (0, 3, 1, 2) if self.cfg.PROBLEM.NDIM == "2D" else (0, 4, 1, 2, 3)
@@ -917,6 +907,9 @@ class Base_Workflow(metaclass=ABCMeta):
         prediction : torch.Tensor
             Image prediction.
         """
+        if self._m2d3d_active():
+            return self._m2d3d_model_call(in_img)
+
         in_img = to_pytorch_format(in_img, self.axes_order, self.device)
         assert isinstance(in_img, torch.Tensor)
 
@@ -1740,6 +1733,12 @@ class Base_Workflow(metaclass=ABCMeta):
             ):
                 test_mask_path = self.cfg.DATA.TEST.PATH
 
+            if self.cfg.TEST.MODEL_2D_ON_3D.ENABLE and self.cfg.TEST.MODEL_2D_ON_3D.INPUT == "stacked_2d_images":
+                self.X_test, self.Y_test, self.test_filenames = self._m2d3d_stacked_test_data(
+                    self.cfg.DATA.TEST.PATH, test_mask_path if self.use_gt else None
+                )
+                return
+
             (
                 self.X_test,
                 self.Y_test,
@@ -1787,6 +1786,9 @@ class Base_Workflow(metaclass=ABCMeta):
                 norm_module=self.test_norm_module,
                 complete_shape_mode=self.padding_type,
             )
+            if self._m2d3d_active():  # the model's samples are 2D: the middle slice
+                test_input = test_input[:, :, test_input.shape[2] // 2]
+                cover_gt = None
             # Save BMZ data if not available
             if "cover_raw" not in self.bmz_config or "cover_gt" not in self.bmz_config:
                 self.bmz_config["cover_raw"] = cover_raw
@@ -1905,6 +1907,13 @@ class Base_Workflow(metaclass=ABCMeta):
         Test/Inference step. If ``image`` (NDArray) is given, run inference on it in memory
         instead of the images under ``DATA.TEST.PATH`` (see :meth:`load_test_data`).
         """
+        if self.cfg.TEST.MODEL_2D_ON_3D.ENABLE and not self._m2d3d_active():
+            if not self.model_prepared:
+                self.prepare_model()
+            self._m2d3d_build_views()  # from the current configuration (e.g. changed by BiaPy.predict)
+            with self._m2d3d_view("3d"):
+                return self.test(image=image, gt=gt)
+
         self.load_test_data(image=image, gt=gt)
         # A previous test() (e.g. an earlier predict()) left these filled, or turned them into arrays
         self.all_pred, self.all_gt, self.metrics_per_test_file = [], [], []
@@ -1919,12 +1928,17 @@ class Base_Workflow(metaclass=ABCMeta):
         # When not training was done
         if "test_output" not in self.bmz_config:
             # Save BMZ input/output so the user could export the model to BMZ later
-            self.prepare_bmz_data(self.bmz_config["test_input"])
+            if self._m2d3d_active():
+                with self._m2d3d_view("2d"):
+                    self.prepare_bmz_data(self.bmz_config["test_input"])
+            else:
+                self.prepare_bmz_data(self.bmz_config["test_input"])
 
         # Load best checkpoint
         if self.cfg.TRAIN.ENABLE and not self.latest_checkpoint_loaded:
+            cfg = self._m2d3d_views["2d"]["cfg"] if self._m2d3d_active() else self.cfg
             self.start_epoch, self.checkpoint_path = load_model_checkpoint(
-                cfg=self.cfg,
+                cfg=cfg,
                 jobname=self.job_identifier,
                 model_without_ddp=self.model_without_ddp,
                 device=self.device,
@@ -2714,12 +2728,6 @@ class Base_Workflow(metaclass=ABCMeta):
 
             self.after_merge_patches(pred)
 
-            if self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-                assert isinstance(self.all_pred, list) and isinstance(self.all_gt, list)
-                self.all_pred.append(pred)
-                if self.current_sample["Y"] is not None and self.all_gt is not None:
-                    self.all_gt.append(self.current_sample["Y"])
-
         ##################
         ### FULL IMAGE ###
         ##################
@@ -2796,12 +2804,6 @@ class Base_Workflow(metaclass=ABCMeta):
                         self.stats["full_image"][str(metric).lower()] = 0
                     self.stats["full_image"][str(metric).lower()] += metric_values[metric]
                     self.current_sample_metrics[str(metric).lower()] = metric_values[metric]
-
-            if self.cfg.TEST.ANALIZE_2D_IMGS_AS_3D_STACK:
-                assert isinstance(self.all_pred, list) and isinstance(self.all_gt, list)
-                self.all_pred.append(pred)
-                if self.current_sample["Y"] is not None and self.all_gt is not None:
-                    self.all_gt.append(self.current_sample["Y"])
 
             self.after_full_image(pred)
 
@@ -2896,17 +2898,6 @@ class Base_Workflow(metaclass=ABCMeta):
                             )
                         )
 
-            if self.post_processing["as_3D_stack"] and len(self.stats["as_3D_stack_post"]) > 0:
-                for metric in self.test_metric_names:
-                    if metric.lower() in self.stats["as_3D_stack_post"]:
-                        metric_name = FOREGROUND_METRIC_NAMES.get(metric, metric)
-                        self.test_metrics_message += (
-                            "Test {} (as 3D stack - post-processing): {}\n".format(
-                                metric_name,
-                                self.stats["as_3D_stack_post"][metric.lower()],
-                            )
-                        )
-
             if self.test_metrics_message != "":
                 for line in self.test_metrics_message.split("\n"):
                     print(line)
@@ -2950,43 +2941,7 @@ class Base_Workflow(metaclass=ABCMeta):
 
     def after_all_images(self):
         """Place here any code that must be done after predicting all images."""
-        ############################
-        ### POST-PROCESSING (2D) ###
-        ############################
-        if self.post_processing["as_3D_stack"]:
-            self.all_pred = np.expand_dims(np.concatenate(self.all_pred), 0)
-            if self.cfg.DATA.TEST.LOAD_GT and self.all_gt is not None:
-                self.all_gt = np.expand_dims(np.concatenate(self.all_gt), 0)
-
-            if self.save_to_disk:
-                save_tif(
-                    self.all_pred,
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK,
-                    verbose=self.cfg.TEST.VERBOSE,
-                )
-            if self.save_to_disk:
-                save_tif(
-                    (self.all_pred > 0.5).astype(np.uint8),
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK_BIN,
-                    verbose=self.cfg.TEST.VERBOSE,
-                )
-
-            self.all_pred = apply_post_processing(self.cfg, self.all_pred)
-
-            # Calculate the metrics
-            if self.cfg.DATA.TEST.LOAD_GT:
-                metric_values = self.metric_calculation(output=self.all_pred[0], targets=self.all_gt[0], train=False)
-                for metric in metric_values:
-                    self.stats["as_3D_stack_post"][str(metric).lower()] = metric_values[metric]
-                    self.current_sample_metrics[str(metric).lower() + " as 3D stack (post-processing)"] = metric_values[metric]
-
-            if self.save_to_disk:
-                save_tif(
-                    self.all_pred,
-                    self.cfg.PATHS.RESULT_DIR.AS_3D_STACK_POST_PROCESSING,
-                    verbose=self.cfg.TEST.VERBOSE,
-                )
-
+        pass
 
     #########################
     ### BY CHUNKS METHODS ###
