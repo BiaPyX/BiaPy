@@ -421,8 +421,8 @@ class Config:
         #
         # Cellpose post-processing: Euler integration followed by histogram peak detection and 3x3
         # expansion, with an optional flow-error check that removes instances whose flow (regenerated
-        # from the mask) disagrees with the network (2D only, as Cellpose). Masks larger than 40% of the image are
-        # removed, also as Cellpose. Suited for Cellpose-style flows.
+        # from the mask as BiaPy's training targets) disagrees with the network, also in 3D, where Cellpose skips it.
+        # Masks larger than 40% of the image are removed, as Cellpose. Suited for Cellpose-style flows.
         _C.PROBLEM.INSTANCE_SEG.CELLPOSE = CN()
         # Foreground probability threshold. Pixels/voxels with a predicted foreground probability
         # above this value are considered foreground and will be traced through the flow field.

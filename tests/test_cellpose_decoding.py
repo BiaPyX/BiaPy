@@ -53,6 +53,28 @@ def test_flow_error():
     assert min(errors.values()) > 0.4
 
 
+def test_flow_error_3d():
+    from biapy.data.pre_processing import instances_to_flows
+
+    zz, yy, xx = np.mgrid[:24, :40, :40]
+    labels = np.zeros((24, 40, 40), np.int32)
+    labels[(zz - 12) ** 2 + (yy - 12) ** 2 + (xx - 12) ** 2 <= 49] = 1
+    labels[(zz - 12) ** 2 + (yy - 27) ** 2 + (xx - 26) ** 2 <= 36] = 2
+    gv, gh, gz = instances_to_flows(labels, resolution=[1, 1, 1])
+    # Flows as the training targets: kept by the decoder (the 3D check runs)
+    pred = np.stack([5 * gz, 5 * gv, 5 * gh, (labels > 0).astype(np.float32)], axis=-1)
+    out = gt.cellpose_flows_to_instances(pred, ["Gz", "Gv", "Gh", "F"], flow_threshold=0.4, **DECODE)
+    assert out.max() == 2
+    assert max(gt._flow_error(gv, gh, labels, gz, [1, 1, 1]).values()) < 1e-6
+    # Flows pointing outwards: removed
+    assert min(gt._flow_error(-gv, -gh, labels, -gz, [1, 1, 1]).values()) > 0.4
+    # A ball split in two halves: each half's regenerated flow points to its own centre
+    split = labels.copy()
+    split[(labels == 1) & (xx > 12)] = 3
+    errors = gt._flow_error(gv, gh, split, gz, [1, 1, 1])
+    assert min(errors[1], errors[3]) > 0.2 and errors[2] < 1e-6
+
+
 def test_fill_label_holes_absorbs_inner_instances():
     labels = np.zeros((12, 12), np.int32)
     labels[1:10, 1:10] = 1

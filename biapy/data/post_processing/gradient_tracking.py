@@ -326,81 +326,41 @@ def renumber_by_first_appearance(labels: NDArray) -> NDArray:
     return lut[labels]
 
 
-def _masks_to_flows(labels: NDArray) -> NDArray:
-    """
-    Unit flows of 2D masks as Cellpose's ``dynamics.masks_to_flows_gpu``: heat injected at each mask's centre (its
-    pixel closest to the rounded mean) and diffused over all the masks at once, each pixel averaging its 3x3
-    neighbours of the same mask, for twice the largest bounding-box extent; the flow is the normalized central
-    difference of that heat, whose neighbours may belong to another mask.
-
-    Parameters
-    ----------
-    labels : (Y, X) int array
-        Instance label map, labels 1..N (0 = background).
-
-    Returns
-    -------
-    flows : (2, Y, X) float64 array
-        Y and X unit flows (0 outside the masks).
-    """
-    import torch
-
-    flows = np.zeros((2,) + labels.shape)
-    if labels.max() == 0:
-        return flows
-    padded = torch.from_numpy(np.pad(labels.astype(np.int64), 1))
-    y, x = torch.nonzero(padded, as_tuple=True)
-    yxi = [[0, -1, 1, 0, 0, -1, -1, 1, 1], [0, 0, 0, -1, 1, -1, 1, -1, 1]]
-    ny = torch.stack([y + d for d in yxi[0]])
-    nx = torch.stack([x + d for d in yxi[1]])
-    neighbor_labels = padded[ny, nx]
-    isneighbor = neighbor_labels == neighbor_labels[0]
-
-    centers, exts = [], []
-    for i, slc in enumerate(find_objects(labels)):
-        if slc is None:
-            continue
-        yi, xi = np.nonzero(labels[slc] == i + 1)
-        ymean, xmean = int(np.round(yi.sum() / len(yi))), int(np.round(xi.sum() / len(xi)))
-        if not ((yi == ymean) * (xi == xmean)).sum():
-            imin = ((xi - xmean) ** 2 + (yi - ymean) ** 2).argmin()
-            ymean, xmean = yi[imin], xi[imin]
-        centers.append((ymean + slc[0].start + 1) * padded.shape[1] + xmean + slc[1].start + 1)
-        exts.append((slc[0].stop - slc[0].start) + (slc[1].stop - slc[1].start) + 2)
-
-    dtype = torch.float32 if padded.numel() > 4e7 else torch.float64
-    heat = torch.zeros(padded.numel(), dtype=dtype)
-    flat_neighbors = (ny * padded.shape[1] + nx).long()
-    flat_centers = torch.tensor(centers, dtype=torch.long)
-    for _ in range(2 * max(exts)):
-        heat[flat_centers] += 1
-        heat[flat_neighbors[0]] = (heat[flat_neighbors] * isneighbor).sum(dim=0) / flat_neighbors.shape[0]
-
-    grads = heat[flat_neighbors[[2, 1, 4, 3]]]
-    mu = np.stack(((grads[0] - grads[1]).numpy(), (grads[2] - grads[3]).numpy())).astype("float64")
-    mu /= 1e-60 + (mu**2).sum(axis=0) ** 0.5
-    flows[:, y.numpy() - 1, x.numpy() - 1] = mu
-    return flows
-
-
-def _flow_error(Gv: NDArray, Gh: NDArray, labels: NDArray) -> dict:
+def _flow_error(
+    Gv: NDArray, Gh: NDArray, labels: NDArray, Gz: Optional[NDArray] = None, resolution: Optional[List[float]] = None
+) -> dict:
     """
     Per-instance flow error, as Cellpose's ``dynamics.flow_error``: mean squared difference between the flows
-    regenerated from the masks (:func:`_masks_to_flows`) and the network ones. A fragment of an over-segmented cell
-    gets a large error, as its regenerated flow points to its own centre.
+    regenerated from the masks and the network ones. A fragment of an over-segmented cell gets a large error, as its
+    regenerated flow points to its own centre.
+
+    The masks' flows are regenerated as BiaPy's training targets (:func:`biapy.data.pre_processing.instances_to_flows`,
+    per-cell diffusion as Cellpose's ``masks_to_flows_cpu``), so they are compared with the flows the network learned.
+    Cellpose regenerates them with the same function as its own targets, and skips the check in 3D, where its flows
+    come from 2D views.
 
     Parameters
     ----------
-    Gv, Gh : (Y, X) float arrays
+    Gv, Gh : (Y, X) or (Z, Y, X) float arrays
         Network y / x flows, already divided by 5.
-    labels : (Y, X) int array
+    labels : (Y, X) or (Z, Y, X) int array
         Instance label map, labels 1..N (0 = background).
+    Gz : (Z, Y, X) float array, optional
+        Network z flow, already divided by 5 (3D only).
+    resolution : list of float, optional
+        Voxel size ``(y, x)`` or ``(z, y, x)``, as used for the training targets. Default isotropic.
 
     Returns
     -------
     errors : dict {label_id (int): mean squared flow error (float)}
     """
-    err = ((_masks_to_flows(labels) - np.stack([Gv, Gh])) ** 2).sum(axis=0)
+    from biapy.data.pre_processing import instances_to_flows
+
+    res = list(resolution or [1.0] * labels.ndim)
+    fv, fh, fz = instances_to_flows(labels, resolution=[1.0] * (3 - len(res)) + res, gradient_type="cellpose")
+    err = (fv - Gv) ** 2 + (fh - Gh) ** 2
+    if Gz is not None:
+        err += (fz - Gz) ** 2
     return {
         i + 1: float(err[slc][labels[slc] == i + 1].mean())
         for i, slc in enumerate(find_objects(labels))
@@ -631,8 +591,8 @@ def cellpose_flows_to_instances(
     fg_thresh : float, optional
         Sigmoid-space threshold applied to ``fg_channel``. Default 0.5.
     flow_threshold : float, optional
-        Mean-squared flow error above which an instance is removed; ``<= 0`` skips the check. Only in 2D, as
-        Cellpose. Default 0.4.
+        Mean-squared flow error above which an instance is removed; ``<= 0`` skips the check. The
+        masks' flows are regenerated as BiaPy's training targets (Cellpose skips the check in 3D). Default 0.4.
     n_steps : int, optional
         Ignored; the step count is derived from the diameter. Default 200.
     resolution : list of float, optional
@@ -746,12 +706,12 @@ def cellpose_flows_to_instances(
     print("  Clustering convergence positions ...")
     labels = _cluster_to_instances(final_pos, fg_coords, work_shape)
 
-    # ── 8. Optional flow error check (2D only, as Cellpose) ───────────────
+    # ── 8. Optional flow error check ──────────────────────────────────────
     # Regenerates each mask's flow by diffusion and removes masks whose flow disagrees with the network
     # (over-segmentation fragments).
-    if flow_threshold > 0.0 and int(labels.max()) > 0 and not is_3d:
+    if flow_threshold > 0.0 and int(labels.max()) > 0:
         print(f"  Flow error check (threshold={flow_threshold}) ...")
-        errors = _flow_error(Gv, Gh, labels)
+        errors = _flow_error(Gv, Gh, labels, Gz if is_3d else None, list(res))
         n_before = int(labels.max())
         labels = _remove_bad_flow_masks(labels, errors, flow_threshold)
         n_removed = n_before - int(labels.max())
