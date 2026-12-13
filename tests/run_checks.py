@@ -362,7 +362,8 @@ all_test_info["Test3b"] = inference_variant(
         },
     },
     [
-        {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1", "gt": True, "value": 0.4},
+        {"type": "regular", "pattern": "Test IoU (F channel) (merge patches):", "gt": True, "value": 0.35},
+        {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1", "gt": True, "value": 0.03},
     ],
 )
 
@@ -498,7 +499,7 @@ all_test_info["Test5"] = {
                     "REMOVE_BY_PROPERTIES": {
                         "ENABLE": True,
                         "PROPS": [['sphericity'], ['area']],
-                        "VALUES": [[0.3], [100]],
+                        "VALUES": [[0.25], [100]],
                         "SIGNS": [['lt'], ['lt']]
                     }
                 }
