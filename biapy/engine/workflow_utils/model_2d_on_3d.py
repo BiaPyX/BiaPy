@@ -16,7 +16,7 @@ from yacs.config import CfgNode as CN
 from biapy.data.data_manipulation import list_data_files, read_img_as_ndarray, prepare_in_memory_test_data
 from biapy.data.pre_processing import instance_channel_names
 from biapy.data.post_processing.post_processing import ensemble_predictions
-from biapy.utils.matching import label_overlap, intersection_over_union
+from biapy.engine.metrics.matching import label_overlap, intersection_over_union
 from biapy.utils.misc import to_numpy_format
 
 # For each plane: axes of (b, z, y, x, c) that become (b, rows, cols, c), and the 3D axes ("z", "y", "x") of

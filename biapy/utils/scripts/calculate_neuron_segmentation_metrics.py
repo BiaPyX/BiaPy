@@ -151,7 +151,7 @@ def evaluate_dataset(input_dir, gt_dir, spacing=(1.0, 1.0, 1.0), skip_erl=False,
     'TEST.EVAL_BORDER_CROP'. VOI and Adapted Rand error are computed only on
     voxels where both the prediction and the ground truth carry a real label
     (background/label 0 is excluded on both sides, the same convention BiaPy
-    uses for instance matching in `biapy.utils.matching`) so that unlabeled
+    uses for instance matching in `biapy.engine.metrics.matching`) so that unlabeled
     background in the prediction is not scored as one giant merged object.
 
     Returns (per_file_results, dataset_erl) where per_file_results is a list

@@ -48,7 +48,7 @@ from biapy.data.pre_processing import (
     labels_into_channels,
     set_embedseg_grid_size,
 )
-from biapy.utils.matching import build_tp_fp_fn_report, matching, wrapper_matching_dataset_lazy
+from biapy.engine.metrics.matching import build_tp_fp_fn_report, matching, wrapper_matching_dataset_lazy
 from biapy.engine.metrics import (
     jaccard_index,
     instance_segmentation_loss,
@@ -500,7 +500,8 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                     model_source=self.cfg.MODEL.SOURCE,
                     ndim=self.dims,
                     ignore_index=self.cfg.LOSS.IGNORE_INDEX,
-                    seg_metrics=self.cfg.TEST.METRICS,
+                    # HD95 is measured per matched instance instead (see _matching_stats_and_report)
+                    seg_metrics=[m for m in self.cfg.TEST.METRICS if m.lower() != "hd95"],
                 )
             ]
             self.test_metric_names = self.test_metrics[0].output_names.copy()
@@ -920,7 +921,14 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         )
         colored_img_ths = self.cfg.TEST.MATCHING_STATS_THS_COLORED_IMG + [-1] * diff_ths_colored_img
 
-        results = matching(_Y, pred_labels, thresh=self.cfg.TEST.MATCHING_STATS_THS, report_matches=True)
+        hd95 = "hd95" in [m.lower() for m in self.cfg.TEST.METRICS]
+        results = matching(
+            _Y,
+            pred_labels,
+            thresh=self.cfg.TEST.MATCHING_STATS_THS,
+            report_matches=True,
+            spacing=self.resolution[-self.dims :] if hd95 else None,
+        )
         for i in range(len(results)):
             # Extract TPs, FPs and FNs from the resulting matching data structure
             r_stats = results[i]
@@ -958,6 +966,7 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             del r_stats["matched_pairs"]
             del r_stats["pred_ids"]
             del r_stats["gt_ids"]
+            r_stats.pop("matched_hd95", None)
             print("DatasetMatching: {}".format(r_stats))
 
             if want_colored_img:

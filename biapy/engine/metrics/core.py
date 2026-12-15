@@ -25,6 +25,7 @@ from torchvision.models import vgg16, VGG16_Weights
 from typing import Callable, Optional, List, Sequence, Set, Tuple, Dict, Union
 
 from biapy.engine.swt_loss import SWTLoss
+from biapy.engine.metrics.surface_distance import compute_surface_distances, compute_robust_hausdorff
 
 def jaccard_index_numpy(y_true, y_pred):
     """
@@ -147,9 +148,9 @@ def weight_binary_ratio(target, valid=None):
     return weight.float()
 
 
-# Overlap metrics that can be selected in 'TRAIN.METRICS'/'TEST.METRICS' for the semantic segmentation,
-# instance segmentation and detection workflows, together with the name used to report them.
-SEG_METRIC_DISPLAY_NAMES = {"iou": "IoU", "dice": "Dice", "accuracy": "Accuracy"}
+# Metrics that can be selected in 'TRAIN.METRICS'/'TEST.METRICS' for the semantic segmentation, instance
+# segmentation and detection workflows, together with the name used to report them. 'hd95' is test only.
+SEG_METRIC_DISPLAY_NAMES = {"iou": "IoU", "dice": "Dice", "accuracy": "Accuracy", "hd95": "HD95"}
 SEG_METRIC_ALIASES = {"jaccard_index": "iou"}
 # Name used when printing the results of the metrics that, in the binary case, are measured over the foreground
 FOREGROUND_METRIC_NAMES = {"IoU": "Foreground IoU", "Dice": "Foreground Dice"}
@@ -194,7 +195,8 @@ def build_seg_metric(
     Parameters
     ----------
     metric : str
-        Metric to create. Options: ``"iou"``, ``"dice"`` and ``"accuracy"``.
+        Metric to create. Options: ``"iou"``, ``"dice"``, ``"accuracy"`` and ``"hd95"`` (see
+        :class:`HausdorffDistance`).
 
     num_classes : int
         Number of classes.
@@ -225,9 +227,50 @@ def build_seg_metric(
         metric_fn = F1Score(average="macro", **kwargs)
     elif metric == "accuracy":
         metric_fn = Accuracy(average="micro", **kwargs)
+    elif metric == "hd95":
+        return HausdorffDistance(num_classes, t=t, ignore_index=ignore_index)
     else:
         raise ValueError(f"Metric '{metric}' not recognized. Options: {list(SEG_METRIC_DISPLAY_NAMES.keys())}")
     return metric_fn.to(device, non_blocking=True)
+
+
+class HausdorffDistance:
+    """
+    Percentile Hausdorff distance (HD95 by default) for PyTorch tensors, in the units of ``spacing``.
+
+    Predictions are binarized as the overlap metrics of :func:`build_seg_metric` do (threshold ``t``, or argmax for
+    more than 2 classes). Binary case: foreground. Multiclass: mean over the non-background classes found in both
+    prediction and ground truth. Returns ``inf`` if a class is only in one of them and NaN if there is none.
+    ``ignore_index`` pixels are set to background. ``spacing`` (pixel/voxel size per axis) is set by the workflow
+    for each image; ones if not set.
+    """
+
+    def __init__(self, num_classes: int, t: float = 0.5, ignore_index: Optional[int] = None, percent: float = 95):
+        self.num_classes, self.t, self.ignore_index, self.percent = num_classes, t, ignore_index, percent
+        self.spacing: Optional[Sequence[float]] = None
+
+    def __call__(self, preds: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        if self.num_classes > 2:
+            preds = preds.argmax(1) if preds.ndim == target.ndim + 1 else preds
+        else:
+            if preds.is_floating_point() and (preds.min() < 0 or preds.max() > 1):
+                preds = preds.sigmoid()
+            preds, target = (preds > self.t)[:, -1].long(), target[:, -1]
+        preds, target = preds.cpu().numpy(), target.cpu().numpy()
+        if self.ignore_index is not None:
+            preds = np.where(target == self.ignore_index, 0, preds)
+            target = np.where(target == self.ignore_index, 0, target)
+        spacing = self.spacing if self.spacing is not None else [1] * (target.ndim - 1)
+
+        values = []
+        for p, g in zip(preds, target):
+            for c in range(1, max(self.num_classes, 2)):
+                if (p == c).any() or (g == c).any():
+                    values.append(
+                        compute_robust_hausdorff(compute_surface_distances(g == c, p == c, spacing), self.percent)
+                    )
+        finite = [v for v in values if np.isfinite(v)]
+        return torch.tensor(np.mean(finite) if finite else (np.inf if values else np.nan))
 
 
 class segmentation_metric:

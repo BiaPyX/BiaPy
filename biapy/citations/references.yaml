@@ -603,6 +603,45 @@ references:
     pages: "265-273"
     doi: "10.1007/978-3-030-00934-2_30"
     code: "https://github.com/stardist/stardist"
+  surface_distance:
+    type: article
+    title: "Clinically Applicable Segmentation of Head and Neck Anatomy for Radiotherapy: Deep Learning Algorithm Development and Validation Study"
+    authors:
+      - "Nikolov, Stanislav"
+      - "Blackwell, Sam"
+      - "Zverovitch, Alexei"
+      - "Mendes, Ruheena"
+      - "Livne, Michelle"
+      - "De Fauw, Jeffrey"
+      - "Patel, Yojan"
+      - "Meyer, Clemens"
+      - "Askham, Harry"
+      - "Romera-Paredes, Bernardino"
+      - "Kelly, Christopher"
+      - "Karthikesalingam, Alan"
+      - "Chu, Carlton"
+      - "Carnell, Dawn"
+      - "Boon, Cheng"
+      - "D'Souza, Derek"
+      - "Moinuddin, Syed Ali"
+      - "Garie, Bethany"
+      - "McQuinlan, Yasmin"
+      - "Ireland, Sarah"
+      - "Hampton, Kiarna"
+      - "Fuller, Krystle"
+      - "Montgomery, Hugh"
+      - "Rees, Geraint"
+      - "Suleyman, Mustafa"
+      - "Back, Trevor"
+      - "Hughes, Cían Owen"
+      - "Ledsam, Joseph R."
+      - "Ronneberger, Olaf"
+    year: 2021
+    venue: "Journal of Medical Internet Research"
+    volume: "23"
+    pages: "e26151"
+    doi: "10.2196/26151"
+    code: "https://github.com/google-deepmind/surface-distance"
   stardist_3d:
     type: inproceedings
     title: "Star-convex Polyhedra for 3D Object Detection and Segmentation in Microscopy"
@@ -1081,6 +1120,10 @@ rules:
   - reason: "Instance matching metrics (code adapted from StarDist)"
     cite: [stardist]
     when: {PROBLEM.TYPE: INSTANCE_SEG, TEST.ENABLE: true, TEST.MATCHING_STATS: true}
+    run_only: true
+  - reason: "Evaluation metric: 95th percentile Hausdorff distance (code adapted from Google DeepMind's surface-distance)"
+    cite: [surface_distance]
+    when: {PROBLEM.TYPE: [SEMANTIC_SEG, INSTANCE_SEG], TEST.ENABLE: true, TEST.METRICS: {contains: hd95}}
     run_only: true
   - reason: "Tracking: linking of the instances across frames (Trackastra)"
     cite: [trackastra]

@@ -1123,7 +1123,7 @@ def blackout_border_numpy(arr: NDArray, border: List[int], has_channel_axis: boo
     Same purpose as ``crop_border_numpy`` (excluding the border region from evaluation, see
     ``TEST.EVAL_BORDER_CROP``), but for object-level instance matching, where shrinking the array
     would also shrink whatever is derived from it for visual inspection (e.g. the TP/FP/FN color
-    map). Since object matching (``biapy.utils.matching.matching``) already discards background
+    map). Since object matching (``biapy.engine.metrics.matching.matching``) already discards background
     (label 0) from its stats, zeroing the border gives the same matching numbers as
     ``crop_border_numpy`` while keeping the full-size canvas -- unlike pixel-wise metrics (IoU,
     MAE, ...), which must use ``crop_border_numpy``/``crop_border_tensor`` instead, since zeroing

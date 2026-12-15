@@ -7,7 +7,7 @@ from skimage.io import imread
 # Make the BiaPy package importable (this script lives in biapy/utils/scripts/)
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
-from biapy.utils.matching import matching, wrapper_matching_dataset_lazy
+from biapy.engine.metrics.matching import matching, wrapper_matching_dataset_lazy
 
 # Regular image extensions supported for both predictions and ground truth
 IMAGE_EXTENSIONS = (".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp", ".gif")

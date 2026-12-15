@@ -2423,11 +2423,16 @@ class Config:
         _C.TEST.FULL_IMG = False
         # Metrics to apply during test/inference. Depending on the workflow different ones can be applied. If empty, some
         # default metrics will be configured automatically:
-        #   * Semantic segmentation: 'iou' (called also Jaccard index). Options: 'iou', 'dice' and 'accuracy'
-        #   * Instance segmentation: 'iou'. Options: 'iou', 'dice' and 'accuracy'. They are measured on each binary channel
-        #                            selected in PROBLEM.INSTANCE_SEG.DATA_CHANNELS (and on the class channel, if any),
-        #                            while L1 is always used for the regression channels (e.g. distances). Instance
-        #                            metrics will be always calculated.
+        #   * Semantic segmentation: 'iou' (called also Jaccard index). Options: 'iou', 'dice', 'accuracy' and 'hd95'
+        #   * Instance segmentation: 'iou'. Options: 'iou', 'dice', 'accuracy' and 'hd95'. The first three are measured on
+        #                            each binary channel selected in PROBLEM.INSTANCE_SEG.DATA_CHANNELS (and on the class
+        #                            channel, if any), while L1 is always used for the regression channels (e.g.
+        #                            distances). Instance metrics will be always calculated.
+        #   'hd95' is the 95th percentile Hausdorff distance, in the units of DATA.TEST.RESOLUTION (pixels if not set),
+        #   computed with Google DeepMind's surface-distance implementation (Nikolov et al., 2021). Semantic segmentation:
+        #   on the whole image (foreground, or mean over the classes), not per patch nor with TEST.BY_CHUNKS.ENABLE; images
+        #   with an empty ground truth or prediction are left out of the average. Instance segmentation: mean over the
+        #   true positives of TEST.MATCHING_STATS (needed), also saved per instance in the GT association CSV files.
         #   * Detection: 'iou' (called also Jaccard index). Options: 'iou', 'dice' and 'accuracy'. Detection metrics
         #                (precision, recall, F1...) will be always calculated.
         #   * Denoising: 'mae', 'mse'

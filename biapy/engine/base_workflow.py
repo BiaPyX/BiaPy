@@ -238,6 +238,11 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
         self.stats["full_image"] = {}
         self.stats["full_image_post"] = {}
 
+        # Number of non-finite values (e.g. HD95 with an empty mask) left out of each average: {(stats_name, metric): n}
+        self.stats["skipped"] = {}
+        # True while predict_batches_in_test() runs, so whole-image metrics (HD95) are not measured per patch
+        self.per_crop_metrics = False
+
         # To store all the metrics for each test file in order to create a final csv file with the results
         self.metrics_per_test_file = [] 
 
@@ -2108,6 +2113,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
         pred : NDArray
             Predicted batch.
         """
+        self.per_crop_metrics = True
         if self.cfg.TEST.AUGMENTATION:
             for k in tqdm(range(x_batch.shape[0]), leave=False, disable=disable_tqdm):
                 p = ensemble_predictions(
@@ -2134,10 +2140,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                 # Calculate the metrics
                 if y_batch is not None:                        
                     metric_values = self.metric_calculation(output=p, targets=np.expand_dims(y_batch[k],0), train=False)
-                    for metric in metric_values:
-                        if str(metric).lower() not in self.stats[stats_name]:
-                            self.stats[stats_name][str(metric).lower()] = 0
-                        self.stats[stats_name][str(metric).lower()] += metric_values[metric]
+                    self.add_test_metrics(stats_name, metric_values)
                 self.stats["patch_by_batch_counter"] += 1
 
                 p = to_numpy_format(p, self.axes_order_back)
@@ -2170,10 +2173,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                         targets=y_batch[k * self.cfg.TRAIN.BATCH_SIZE : top],
                         train=False,
                     )
-                    for metric in metric_values:
-                        if str(metric).lower() not in self.stats[stats_name]:
-                            self.stats[stats_name][str(metric).lower()] = 0
-                        self.stats[stats_name][str(metric).lower()] += metric_values[metric]
+                    self.add_test_metrics(stats_name, metric_values)
                 self.stats["patch_by_batch_counter"] += 1
 
                 p = to_numpy_format(p, self.axes_order_back)
@@ -2183,7 +2183,34 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                 if self.test_progress:
                     self.test_progress(k + 1, l)
 
+        self.per_crop_metrics = False
         return pred
+
+    def add_test_metrics(self, stats_name: str, metric_values: Dict, csv_suffix: Optional[str] = None):
+        """
+        Add one image's (or batch's) test metric values to ``self.stats[stats_name]``.
+
+        Non-finite values (e.g. HD95 with an empty mask) are counted in ``self.stats["skipped"]`` instead.
+
+        Parameters
+        ----------
+        stats_name : str
+            Statistics to add the values to, e.g. ``"merge_patches"``.
+
+        metric_values : dict
+            Values by metric name, as returned by ``metric_calculation()``.
+
+        csv_suffix : str, optional
+            If given, the values are also saved in the per-image CSV, as ``<metric><csv_suffix>``.
+        """
+        for metric, value in metric_values.items():
+            key = str(metric).lower()
+            if np.isfinite(value):
+                self.stats[stats_name][key] = self.stats[stats_name].get(key, 0) + value
+            else:
+                self.stats["skipped"][(stats_name, key)] = self.stats["skipped"].get((stats_name, key), 0) + 1
+            if csv_suffix is not None:
+                self.current_sample_metrics[key + csv_suffix] = value
 
     def prepare_bmz_data(self, img):
         """
@@ -2673,11 +2700,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                 # Calculate the metrics
                 if self.current_sample["Y"] is not None:
                     metric_values = self.metric_calculation(output=pred, targets=self.current_sample["Y"], train=False)
-                    for metric in metric_values:
-                        if str(metric).lower() not in self.stats["merge_patches"]:
-                            self.stats["merge_patches"][str(metric).lower()] = 0
-                        self.stats["merge_patches"][str(metric).lower()] += metric_values[metric]
-                        self.current_sample_metrics[str(metric).lower()] = metric_values[metric]
+                    self.add_test_metrics("merge_patches", metric_values, csv_suffix="")
 
                 ############################
                 ### POST-PROCESSING (3D) ###
@@ -2690,11 +2713,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                         metric_values = self.metric_calculation(
                             output=pred, targets=self.current_sample["Y"], train=False
                         )
-                        for metric in metric_values:
-                            if str(metric).lower() not in self.stats["merge_patches_post"]:
-                                self.stats["merge_patches_post"][str(metric).lower()] = 0
-                            self.stats["merge_patches_post"][str(metric).lower()] += metric_values[metric]
-                            self.current_sample_metrics[str(metric).lower() + " (post-processing)"] = metric_values[metric]
+                        self.add_test_metrics("merge_patches_post", metric_values, csv_suffix=" (post-processing)")
                     if self.return_prediction:
                         self._predictions.append({"role": "post", "data": np.array(pred)})
                     if self.save_to_disk:
@@ -2720,11 +2739,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                 # Calculate the metrics
                 if self.current_sample["Y"] is not None:
                     metric_values = self.metric_calculation(output=pred, targets=self.current_sample["Y"], train=False)
-                    for metric in metric_values:
-                        if str(metric).lower() not in self.stats["merge_patches"]:
-                            self.stats["merge_patches"][str(metric).lower()] = 0
-                        self.stats["merge_patches"][str(metric).lower()] += metric_values[metric]
-                        self.current_sample_metrics[str(metric).lower()] = metric_values[metric]
+                    self.add_test_metrics("merge_patches", metric_values, csv_suffix="")
 
             self.after_merge_patches(pred)
 
@@ -2799,11 +2814,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
             # Calculate the metrics
             if self.current_sample["Y"] is not None:
                 metric_values = self.metric_calculation(output=pred, targets=self.current_sample["Y"], train=False)
-                for metric in metric_values:
-                    if str(metric).lower() not in self.stats["full_image"]:
-                        self.stats["full_image"][str(metric).lower()] = 0
-                    self.stats["full_image"][str(metric).lower()] += metric_values[metric]
-                    self.current_sample_metrics[str(metric).lower()] = metric_values[metric]
+                self.add_test_metrics("full_image", metric_values, csv_suffix="")
 
             self.after_full_image(pred)
 
@@ -2816,31 +2827,13 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
         image_counter : int
             Number of images to average the metrics.
         """
-        # Per crop
-        for metric in self.stats["per_crop"]:
-            self.stats["per_crop"][metric] = (
-                self.stats["per_crop"][metric] / self.stats["patch_by_batch_counter"]
-                if self.stats["patch_by_batch_counter"] != 0
-                else 0
-            )
-
-        # Merge patches
-        for metric in self.stats["merge_patches"]:
-            self.stats["merge_patches"][metric] = (
-                self.stats["merge_patches"][metric] / image_counter if image_counter != 0 else 0
-            )
-
-        # Full image
-        for metric in self.stats["full_image"]:
-            self.stats["full_image"][metric] = (
-                self.stats["full_image"][metric] / image_counter if image_counter != 0 else 0
-            )
-
+        counters = {"per_crop": self.stats["patch_by_batch_counter"], "merge_patches": image_counter, "full_image": image_counter}
         if self.post_processing["per_image"]:
-            for metric in self.stats["merge_patches_post"]:
-                self.stats["merge_patches_post"][metric] = (
-                    self.stats["merge_patches_post"][metric] / image_counter if image_counter != 0 else 0
-                )
+            counters["merge_patches_post"] = image_counter
+        for stats_name, counter in counters.items():
+            for metric in self.stats[stats_name]:
+                n = counter - self.stats["skipped"].get((stats_name, metric), 0)
+                self.stats[stats_name][metric] = self.stats[stats_name][metric] / n if n > 0 else 0
 
     def print_stats(self, image_counter):
         """
@@ -2898,6 +2891,10 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                             )
                         )
 
+            for (stats_name, metric), n in self.stats["skipped"].items():
+                self.test_metrics_message += "Test {} ({}): {} left out (empty ground truth or prediction)\n".format(
+                    metric, stats_name.replace("_", " "), n
+                )
             if self.test_metrics_message != "":
                 for line in self.test_metrics_message.split("\n"):
                     print(line)

@@ -1407,9 +1407,15 @@ def check_configuration(cfg, jobname, check_data_paths=True):
             [True if x.lower() in seg_metric_options else False for x in cfg.TRAIN.METRICS]
         ), f"'TRAIN.METRICS' options are {seg_metric_options} in {cfg.PROBLEM.TYPE} workflow"
 
+        test_metric_options = seg_metric_options + (["hd95"] if cfg.PROBLEM.TYPE != "DETECTION" else [])
         assert len(cfg.TEST.METRICS) == 0 or all(
-            [True if x.lower() in seg_metric_options else False for x in cfg.TEST.METRICS]
-        ), f"'TEST.METRICS' options are {seg_metric_options} in {cfg.PROBLEM.TYPE} workflow"
+            [True if x.lower() in test_metric_options else False for x in cfg.TEST.METRICS]
+        ), f"'TEST.METRICS' options are {test_metric_options} in {cfg.PROBLEM.TYPE} workflow"
+        if "hd95" in [x.lower() for x in cfg.TEST.METRICS]:
+            if cfg.PROBLEM.TYPE == "INSTANCE_SEG" and not cfg.TEST.MATCHING_STATS:
+                print("WARNING: 'hd95' in 'TEST.METRICS' is measured per matched instance, so it needs 'TEST.MATCHING_STATS'")
+            if cfg.PROBLEM.TYPE == "SEMANTIC_SEG" and cfg.TEST.BY_CHUNKS.ENABLE:
+                print("WARNING: 'hd95' in 'TEST.METRICS' is not measured with 'TEST.BY_CHUNKS.ENABLE'")
 
         if (
             cfg.PROBLEM.TYPE == "INSTANCE_SEG"

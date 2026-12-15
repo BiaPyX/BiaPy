@@ -158,7 +158,7 @@ class STUNet(nn.Module):
     deep_supervision : bool
         Whether to enable deep supervision: in training mode the model also returns the output of each
         lower resolution decoder stage (see ``STUNet.forward``), to be used with
-        ``biapy.engine.metrics.deep_supervision_loss``. In evaluation mode only the full resolution
+        ``biapy.engine.metrics.core.deep_supervision_loss``. In evaluation mode only the full resolution
         output is returned, so inference is not affected.
 
     class_set_idxs : sequence of int, optional
@@ -597,7 +597,7 @@ def build_stunet(variant: str, image_shape: Tuple[int, ...] = (256, 256, 1), out
     deep_supervision : bool
         Whether to enable deep supervision: in training mode the model also returns the output of each
         lower resolution decoder stage (see ``STUNet.forward``), to be used with
-        ``biapy.engine.metrics.deep_supervision_loss``. In evaluation mode only the full resolution
+        ``biapy.engine.metrics.core.deep_supervision_loss``. In evaluation mode only the full resolution
         output is returned, so inference is not affected.
     pretrained : Union[bool, str]
         If True, load default pretrained weights for the variant.

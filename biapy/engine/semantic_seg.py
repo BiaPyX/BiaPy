@@ -292,11 +292,7 @@ class Semantic_Segmentation_Workflow(Base_Workflow):
                     pred = resize(pred, sshape, order=1)
 
                 metric_values = self.metric_calculation(output=pred, targets=self.current_sample["Y"], train=False)
-                for metric in metric_values:
-                    if str(metric).lower() not in self.stats["full_image"]:
-                        self.stats["full_image"][str(metric).lower()] = 0
-                    self.stats["full_image"][str(metric).lower()] += metric_values[metric]
-                    self.current_sample_metrics[str(metric).lower()] = metric_values[metric]
+                self.add_test_metrics("full_image", metric_values, csv_suffix="")
 
     def torchvision_model_call(self, in_img: torch.Tensor, is_train=False) -> torch.Tensor:
         """
@@ -411,8 +407,13 @@ class Semantic_Segmentation_Workflow(Base_Workflow):
 
         with torch.no_grad():
             for i, metric in enumerate(list_to_use):
-                val = metric(_output, _targets)
-                val = val.item() if not torch.isnan(val) else 0
+                if list_names_to_use[i] == "HD95":
+                    if self.per_crop_metrics:
+                        continue
+                    metric.metric_fn.spacing = self.resolution[-self.dims :]
+                val = metric(_output, _targets).item()
+                if np.isnan(val) and list_names_to_use[i] != "HD95":
+                    val = 0
                 out_metrics[list_names_to_use[i]] = val
 
                 if metric_logger:

@@ -49,12 +49,16 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import numpy as np
 import pandas as pd
 
+from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
 from collections import namedtuple
 from skimage.segmentation import relabel_sequential
 
+from biapy.engine.metrics.surface_distance import compute_surface_distances, compute_robust_hausdorff
+
 from typing import (
     Optional,
+    Sequence,
     Tuple,
     Literal,
     Dict,
@@ -429,7 +433,9 @@ def f1(tp, fp, fn):
     return (2 * tp) / (2 * tp + fp + fn) if tp > 0 else 0
 
 
-def matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matches=False) -> Dict | Tuple[Dict]:
+def matching(
+    y_true, y_pred, thresh=0.5, criterion="iou", report_matches=False, spacing: Optional[Sequence[float]] = None
+) -> Dict | Tuple[Dict]:
     """
     Calculate detection/instance segmentation metrics between ground truth and predicted label images.
 
@@ -478,6 +484,10 @@ def matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matches=False) 
         `matched_tps` (indices of true positives within `matched_pairs`),
         `pred_ids` (all unique predicted labels), and `gt_ids` (all unique ground truth labels).
         Defaults to False.
+    spacing : sequence of float, optional
+        Pixel/voxel size of each axis. If given, the HD95 of each true positive pair is also measured:
+        `mean_hd95` is their mean (NaN without true positives) and, with `report_matches`, `matched_hd95`
+        has the value of each pair of `matched_pairs` (NaN for the ones below `thresh`).
 
     Returns
     -------
@@ -534,6 +544,8 @@ def matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matches=False) 
     scores = scores[1:, 1:]
     n_true, n_pred = scores.shape
     n_matched = min(n_true, n_pred)
+    if spacing is not None:
+        objs_true, objs_pred, hd95_cache = ndimage.find_objects(y_true), ndimage.find_objects(y_pred), {}
 
     def _single(thr):
         not_trivial = n_matched > 0 and np.any(scores >= thr)
@@ -576,6 +588,19 @@ def matching(y_true, y_pred, thresh=0.5, criterion="iou", report_matches=False) 
             mean_matched_score=mean_matched_score,
             panoptic_quality=panoptic_quality,
         )
+        if spacing is not None:
+            matched_hd95 = [np.nan] * (n_matched if not_trivial else 0)
+            for k in np.flatnonzero(match_ok) if not_trivial else []:
+                i, j = true_ind[k], pred_ind[k]
+                if (i, j) not in hd95_cache:
+                    # Crop to the bounding box of both objects
+                    sl = tuple(slice(min(a.start, b.start), max(a.stop, b.stop)) for a, b in zip(objs_true[i], objs_pred[j]))
+                    surf = compute_surface_distances(y_true[sl] == i + 1, y_pred[sl] == j + 1, spacing)
+                    hd95_cache[(i, j)] = compute_robust_hausdorff(surf, 95)
+                matched_hd95[k] = hd95_cache[(i, j)]
+            stats_dict["mean_hd95"] = float(np.nanmean(matched_hd95)) if tp > 0 else np.nan
+            if bool(report_matches):
+                stats_dict["matched_hd95"] = tuple(matched_hd95)
         if bool(report_matches):
             if not_trivial:
                 stats_dict.update(
@@ -689,7 +714,8 @@ def build_tp_fp_fn_report(
         ``gt_labels.shape + (3,)`` uint8 RGB error map (TP=green, FP=blue, FN=red), or
         ``None`` if `build_color_map` is ``False``.
     df_gt_assoc : pd.DataFrame
-        One row per GT instance, columns ``["gt_id", "pred_id", "iou", "tag"]``, where
+        One row per GT instance, columns ``["gt_id", "pred_id", "iou", "tag"]`` (plus ``"hd95"`` if the
+        matching measured it), where
         ``tag`` is ``"TP"`` or ``"FN"`` and unmatched GT instances get ``pred_id=-1``.
     df_fp : pd.DataFrame
         One row per unmatched (or below-threshold) predicted instance, column ``["pred_id"]``.
@@ -724,6 +750,8 @@ def build_tp_fp_fn_report(
         zip(gt_match + gt_unmatch, pred_match, matched_scores, tag),
         columns=["gt_id", "pred_id", "iou", "tag"],
     )
+    if "matched_hd95" in r_stats:
+        df_gt_assoc["hd95"] = list(r_stats["matched_hd95"]) + [np.nan] * len(gt_unmatch)
     df_gt_assoc = df_gt_assoc.sort_values(by=["gt_id"])
     df_fp = pd.DataFrame(zip(fp_instances), columns=["pred_id"])
 
@@ -802,7 +830,13 @@ def wrapper_matching_dataset_lazy(stats_all, thresh, criterion="iou", by_image=F
                         pass
 
     # normalize/compute 'precision', 'recall', 'accuracy', 'f1'
-    for thr, acc in zip(thresh, accumulate):
+    for i, (thr, acc) in enumerate(zip(thresh, accumulate)):
+        if "mean_hd95" in acc:
+            # Mean over the true positives of all images (by_image: over the images with true positives)
+            hd = [(s[i]["mean_hd95"], s[i]["tp"]) for s in stats_all if s[i]["tp"] > 0]
+            acc["mean_hd95"] = (
+                float(np.average([h for h, _ in hd], weights=None if by_image else [t for _, t in hd])) if hd else np.nan
+            )
         acc["criterion"] = criterion
         acc["thresh"] = thr
         acc["by_image"] = bool(by_image)
