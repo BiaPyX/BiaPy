@@ -153,7 +153,7 @@ class Config:
         #      "Automatic detection of synaptic partners in a whole-brain Drosophila electron microscopy data set" 
         #      (https://www.nature.com/articles/s41592-021-01183-7).
         #
-        _C.PROBLEM.INSTANCE_SEG.DATA_CHANNELS = ["B", "C"]
+        _C.PROBLEM.INSTANCE_SEG.DATA_CHANNELS = ["F", "C"]
         # Details for each channel. It must be a list with a unique element: a dict of dicts. The details can be only set for the following channels:
         #   - 'F' channel. Possible options:
         #       - 'erosion': int or list of ints, specifies the erosion size applied to the channel. Default: 0
@@ -329,11 +329,11 @@ class Config:
         #   - "auto" to automatically define a value by applying an Otsu thresholding
         _C.PROBLEM.INSTANCE_SEG.WATERSHED.SEED_CHANNELS_THRESH = []
         # Defines the topographic surface to grow the seeds. If not provided will be automatically set based on
-        # 'PROBLEM.INSTANCE_SEG.DATA_CHANNELS'. If defined it must be a channel name, e.g. "B" or "C". 
+        # 'PROBLEM.INSTANCE_SEG.DATA_CHANNELS'. If defined it must be a channel name, e.g. "F" or "C". 
         _C.PROBLEM.INSTANCE_SEG.WATERSHED.TOPOGRAPHIC_SURFACE_CHANNEL = ""
         # Channel to be used for growth mask creation. If not provided will be automatically set based on
         # 'PROBLEM.INSTANCE_SEG.DATA_CHANNELS'. Options:
-        #   - A list of channel names, e.g. ["B"], ["C"] or ["B", "C"]. The channels must be in 'PROBLEM.INSTANCE_SEG.DATA_CHANNELS'
+        #   - A list of channel names, e.g. ["F"], ["C"] or ["F", "C"]. The channels must be in 'PROBLEM.INSTANCE_SEG.DATA_CHANNELS'
         #   - "auto" to automatically create it based on the selected channels ('PROBLEM.INSTANCE_SEG.DATA_CHANNELS') 
         _C.PROBLEM.INSTANCE_SEG.WATERSHED.GROWTH_MASK_CHANNELS = []
         # Thresholds for the growth mask channels. If not provided will be automatically set with "auto" for each channel.

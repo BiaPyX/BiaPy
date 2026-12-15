@@ -33,6 +33,8 @@ References:
 
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
+# Adapted from https://github.com/facebookresearch/mae and modified by the BiaPy contributors.
+# Licensed under CC BY-NC 4.0 (non-commercial use only), not MIT; see LICENSE-THIRD-PARTY.md.
 # --------------------------------------------------------
 # References:
 # timm: https://github.com/rwightman/pytorch-image-models/tree/master/timm

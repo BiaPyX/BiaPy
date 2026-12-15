@@ -11,8 +11,13 @@ both ends of the pipeline:
   divergence-rescaled, suppressed (step-damped) Euler flow following, then DBSCAN
   clustering of the convergence points, hole filling and small-mask removal.
 
-Faithful port of Omnipose's original code (MIT License, Copyright (c) 2026 Kevin
-Cutler):
+Faithful port of Omnipose's original code, modified by the BiaPy contributors. Licenses:
+
+* ``omnipose/*`` parts: Omnipose NonCommercial License, Copyright (c) 2021 University of
+  Washington (non-commercial use only, not MIT).
+* ``ocdkit/*`` parts: BSD-3-Clause, Copyright (c) 2026 Kevin Cutler.
+
+See LICENSE-THIRD-PARTY.md for both texts. Sources:
 
 * ``omnipose/core/fields.py``   -> ``_iterate``, ``eikonal_update_torch``,
                                     ``update_torch``, ``_gradient``, ``div_rescale``,

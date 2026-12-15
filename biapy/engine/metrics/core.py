@@ -2507,6 +2507,8 @@ class SpatialEmbLoss(nn.Module):
     """
     Spatial Embedding loss (2D/3D) inspired by `EmbedSeg <https://github.com/juglab/EmbedSeg>`__.
 
+    Adapted from EmbedSeg: CC BY-NC 4.0 (non-commercial use only), not MIT; see LICENSE-THIRD-PARTY.md.
+
     Parameters
     ----------
     anisotropy : List of float or int, optional

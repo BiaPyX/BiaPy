@@ -10,7 +10,8 @@ EmbedSeg-specific ensembler here.
 Reference: `EmbedSeg: Embedding-based Instance Segmentation for Biomedical Microscopy Data
 <https://www.sciencedirect.com/science/article/pii/S1361841522001700>`_.
 
-Code adapted from: `EmbedSeg <https://github.com/juglab/EmbedSeg>`_.
+Code adapted from: `EmbedSeg <https://github.com/juglab/EmbedSeg>`_. Modified by the BiaPy contributors.
+Licensed under CC BY-NC 4.0 (non-commercial use only), not MIT; see LICENSE-THIRD-PARTY.md.
 """
 import torch
 import numpy as np

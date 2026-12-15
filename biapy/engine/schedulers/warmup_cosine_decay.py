@@ -5,7 +5,9 @@ This module provides the WarmUpCosineDecayScheduler class, which implements a le
 rate schedule with a linear warmup phase followed by cosine decay, as commonly used
 in modern deep learning training pipelines.
 """
-### Adapted from https://github.com/facebookresearch/mae/blob/main/util/lr_sched.py
+# Adapted from https://github.com/facebookresearch/mae/blob/main/util/lr_sched.py (Copyright (c) Meta Platforms, Inc.
+# and affiliates) and modified by the BiaPy contributors.
+# Licensed under CC BY-NC 4.0 (non-commercial use only), not MIT; see LICENSE-THIRD-PARTY.md.
 from torch.optim.optimizer import Optimizer
 import math
 
