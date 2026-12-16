@@ -263,11 +263,8 @@ class Model2DOn3DMixin:
 
     def _m2d3d_predict_slices(self, x: NDArray, step=None) -> NDArray:
         """
-        Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices. ``step`` is
-        called with the number of slices of each batch predicted.
-
-        Slices that are all zeros (the padding of a volume smaller than the patch) are predicted once: each slice's
-        prediction only depends on that slice.
+        Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices. ``step`` gets
+        the number of slices of each batch predicted. All-zero slices (padding) are predicted once.
         """
         empty = ~x.reshape(len(x), -1).any(axis=1)
         if empty.sum() > 1:
@@ -316,7 +313,7 @@ class Model2DOn3DMixin:
         rows = self.cfg.DATA.PATCH_SIZE[1]
         pad_mode = "constant" if self.padding_type == "zeros" else "reflect"
         preds = {}
-        # A step of predict_batches_in_test may be the whole image (e.g. with "xz"/"yz"): its slices give the progress
+        # Progress per slice: one step of predict_batches_in_test can be the whole volume
         k, steps = getattr(self, "_test_step", (0, 1))
         total, done = sum(x.shape[0] * x.shape[PLANES[p][0][1]] for p in m.PLANES), 0
 

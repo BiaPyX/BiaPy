@@ -1029,8 +1029,7 @@ class BiaPy:
         Parameters
         ----------
         image : NDArray
-            Input image to predict over: ``(Y, X, C)`` in 2D, ``(Z, Y, X, C)`` in 3D. The channel axis can be
-            left out; the axes are taken in this order (not guessed from their sizes).
+            Input image to predict over: ``(Y, X, C)`` in 2D, ``(Z, Y, X, C)`` in 3D (C optional).
 
         gt : NDArray, optional
             Ground truth associated to ``image``. Only used when metrics are requested

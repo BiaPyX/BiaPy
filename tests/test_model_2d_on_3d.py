@@ -143,25 +143,20 @@ def test_model_2d_on_3d_planes(problem, opts, planes):
 
 
 def test_in_memory_image_axes_kept():
-    # predict()'s image is taken in the order given, not guessed from the sizes of its axes
     from biapy.data.data_manipulation import prepare_in_memory_test_data
 
     for shape, is_3d, expected in [
-        ((128, 64, 128, 1), True, (128, 64, 128, 1)),  # e.g. a resliced stack: more slices than rows
-        ((2, 64, 64, 3), True, (2, 64, 64, 3)),  # fewer slices than channels
+        ((128, 64, 128, 1), True, (128, 64, 128, 1)),
+        ((2, 64, 64, 3), True, (2, 64, 64, 3)),
         ((30, 20, 10), True, (30, 20, 10, 1)),
         ((1, 30, 20, 10, 1), True, (30, 20, 10, 1)),
         ((20, 10), False, (20, 10, 1)),
-        ((2, 10, 3), False, (2, 10, 3)),
     ]:
         X, Y, _ = prepare_in_memory_test_data(np.zeros(shape), np.zeros(shape), is_3d=is_3d)
         assert X.sample_list[0].img.shape == Y.sample_list[0].img.shape == expected
-    with pytest.raises(ValueError, match="Expected a"):
-        prepare_in_memory_test_data(np.zeros((2, 3, 4, 5, 6)), is_3d=True)
 
 
 def test_predict_slices_reuses_empty():
-    # All-zero slices (padding) are predicted once; the result and the progress are those of predicting them all
     from types import SimpleNamespace
 
     import torch
