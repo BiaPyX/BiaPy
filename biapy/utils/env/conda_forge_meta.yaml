@@ -1,5 +1,5 @@
 {% set name = "biapy" %}
-{% set version = "3.7.3" %}
+{% set version = "3.7.4" %}
 
 package:
   name: {{ name }}
@@ -50,15 +50,14 @@ requirements:
     - tensorboardX >=2.6.2.2
     - h5py >=3.9.0
     - zarr >=3.1.5
-    - bioimageio.core ==0.11.0
-    # bioimageio.spec 0.5.12.0 (required by bioimageio.core 0.11.0) fails to load any model with pydantic 2.14+
-    - pydantic <2.14
+    - bioimageio.core ==0.12.1
     - imagecodecs >=2024.1.1
     - pooch >=1.8.1
     - xarray ==2025.1.*
     - nibabel >=5.4.2
     - pywavelets >=1.4.1
     - einops >=0.7.0
+    - psutil >=5.9
 
 test:
   imports:

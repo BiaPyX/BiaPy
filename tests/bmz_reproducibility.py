@@ -34,7 +34,9 @@ expected = get_test_output_sample(model)
 with create_prediction_pipeline(
     bioimageio_model=model, devices=[args.device], weight_format=args.weight_format
 ) as pipeline:
-    actual = pipeline.predict_sample_without_blocking(test_input, skip_input_padding=True, skip_output_cropping=True)
+    actual = pipeline.predict_without_blocking(test_input, skip_input_padding=True, skip_output_cropping=True)
+    # bioimageio.core >= 0.12 returns lazy outputs: compute them while the model is loaded
+    actual_np = {m: t.data.to_numpy().astype(np.float32) for m, t in actual.members.items()}
 
 result = {"weight_format": args.weight_format, "outputs": {}}
 for member_id, expected_tensor in expected.members.items():
@@ -49,8 +51,7 @@ for member_id, expected_tensor in expected.members.items():
             )
         }
         continue
-    actual_np = actual_tensor.data.to_numpy().astype(np.float32)
-    abs_diff = np.abs(actual_np - expected_np)
+    abs_diff = np.abs(actual_np[member_id] - expected_np)
     # Same criterion as bioimageio.core's test_model()
     mismatched = abs_diff > ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * np.abs(expected_np)
     result["outputs"][str(member_id)] = {

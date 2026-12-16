@@ -261,8 +261,23 @@ class Model2DOn3DMixin:
         ch = list(self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS)
         return "per_slice" if ("Gv" in ch and "Gz" not in ch) or "H" in ch or "V" in ch else "3d"
 
-    def _m2d3d_predict_slices(self, x: NDArray) -> NDArray:
-        """Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices."""
+    def _m2d3d_predict_slices(self, x: NDArray, step=None) -> NDArray:
+        """
+        Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices. ``step`` is
+        called with the number of slices of each batch predicted.
+
+        Slices that are all zeros (the padding of a volume smaller than the patch) are predicted once: each slice's
+        prediction only depends on that slice.
+        """
+        empty = ~x.reshape(len(x), -1).any(axis=1)
+        if empty.sum() > 1:
+            idx = np.append(np.flatnonzero(~empty), np.flatnonzero(empty)[0])
+            p = self._m2d3d_predict_slices(x[idx], step)
+            if step:
+                step(int(empty.sum()) - 1)
+            out = np.empty((len(x),) + p.shape[1:], dtype=p.dtype)
+            out[~empty], out[empty] = p[:-1], p[-1]
+            return out
         bs = self.cfg.TRAIN.BATCH_SIZE
         out = []
         for i in range(0, x.shape[0], bs):
@@ -289,6 +304,8 @@ class Model2DOn3DMixin:
                 if isinstance(p, dict):
                     p = torch.cat((p["pred"], p["class"]), dim=1) if "class" in p else p["pred"]
                 out.append(to_numpy_format(p, self.axes_order_back))
+            if step:
+                step(len(x[i : i + bs]))
         return np.concatenate(out)
 
     def _m2d3d_model_call(self, in_img) -> torch.Tensor:
@@ -299,6 +316,16 @@ class Model2DOn3DMixin:
         rows = self.cfg.DATA.PATCH_SIZE[1]
         pad_mode = "constant" if self.padding_type == "zeros" else "reflect"
         preds = {}
+        # A step of predict_batches_in_test may be the whole image (e.g. with "xz"/"yz"): its slices give the progress
+        k, steps = getattr(self, "_test_step", (0, 1))
+        total, done = sum(x.shape[0] * x.shape[PLANES[p][0][1]] for p in m.PLANES), 0
+
+        def step(n):
+            nonlocal done
+            done += n
+            if self.test_progress:
+                self.test_progress(k * total + done, steps * total)
+
         with self._m2d3d_view("2d"):
             for plane in m.PLANES:
                 s = to_plane_slices(x, plane)
@@ -307,7 +334,7 @@ class Model2DOn3DMixin:
                     s = _resize_rows(s, max(1, int(round(z * aniso))))
                     zr = s.shape[1]
                     s = np.pad(s, ((0, 0), (0, max(0, rows - zr)), (0, 0), (0, 0)), mode=pad_mode)
-                p = self._m2d3d_predict_slices(s)
+                p = self._m2d3d_predict_slices(s, step)
                 if plane != "xy":
                     p = _resize_rows(p[:, :zr], z)
                 preds[plane] = from_plane_slices(p, plane, x.shape)

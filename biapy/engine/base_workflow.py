@@ -2157,6 +2157,7 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                     if (k + 1) * self.cfg.TRAIN.BATCH_SIZE < x_batch.shape[0]
                     else x_batch.shape[0]
                 )
+                self._test_step = (k, l)  # for the progress within a step (TEST.MODEL_2D_ON_3D)
                 p = self.model_call_func(x_batch[k * self.cfg.TRAIN.BATCH_SIZE : top])
 
                 # Multi-head concatenation

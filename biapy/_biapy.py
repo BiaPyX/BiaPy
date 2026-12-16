@@ -1029,8 +1029,8 @@ class BiaPy:
         Parameters
         ----------
         image : NDArray
-            Input image to predict over. Reshaped internally to BiaPy's expected layout
-            (``(Y, X, C)`` in 2D, ``(Z, Y, X, C)`` in 3D).
+            Input image to predict over: ``(Y, X, C)`` in 2D, ``(Z, Y, X, C)`` in 3D. The channel axis can be
+            left out; the axes are taken in this order (not guessed from their sizes).
 
         gt : NDArray, optional
             Ground truth associated to ``image``. Only used when metrics are requested
@@ -1462,9 +1462,9 @@ class BiaPy:
                         "There is no information about covers. You can: 1) provide it using bmz_config['covers'] or run the training phase, by calling train() or run_job() functions, so a cover can be generated."
                     )
 
-        # bioimageio.core computes every preprocessing statistic on the raw input, while BiaPy computes the
-        # normalization ones on the clipped data. For 'scale_range' that is equivalent to using the percentiles
-        # max(q_lo, clip_lo) and min(q_hi, clip_hi) of the raw input.
+        # BiaPy computes the normalization statistics on the clipped data, as bioimageio.core >= 0.12 does. The
+        # 'scale_range' percentiles are clamped to the clip ones, which gives the same result also in older consumers
+        # that compute every statistic on the raw input.
         preprocessing = []
         axes = list("zyx") if self.cfg.PROBLEM.NDIM == "3D" else list("yx")
         norm_cfg = self.cfg.DATA.NORMALIZATION
@@ -1548,14 +1548,6 @@ class BiaPy:
                     }
                 preprocessing.append({"id": "fixed_zero_mean_unit_variance", "kwargs": fixed_kwargs})
             else:
-                if preprocessing:
-                    # No exact equivalent: there is no BMZ op computing statistics after a clip
-                    warnings.warn(
-                        "Clipping + per-image 'zero_mean_unit_variance' is exported as BMZ 'clip' + "
-                        "'zero_mean_unit_variance', but bioimageio.core computes the mean/std on the unclipped image "
-                        "while BiaPy uses the clipped one, so other BMZ consumers will normalize differently (and the "
-                        "package's reproducibility test may report a mismatch)."
-                    )
                 preprocessing.append(
                     {
                         "id": "zero_mean_unit_variance",
@@ -1619,16 +1611,18 @@ class BiaPy:
                 ChannelAxis(channel_names=[Identifier("channel" + str(i)) for i in range(test_input.shape[1])]),
             ]
             np.save(test_input_path, test_input)
+            # Fixed-size axes, not declared tileable: the test input is a single patch, so bioimageio.core (spec >= 0.5.15
+            # makes axes 'reproducible' by default) could not test blockwise reproducibility
             if test_input.ndim == 4:
                 input_axes += [
-                    SpaceInputAxis(id=AxisId("y"), size=self.cfg.DATA.PATCH_SIZE[0]),
-                    SpaceInputAxis(id=AxisId("x"), size=self.cfg.DATA.PATCH_SIZE[1]),
+                    SpaceInputAxis(id=AxisId("y"), size=self.cfg.DATA.PATCH_SIZE[0], concatenable=False),
+                    SpaceInputAxis(id=AxisId("x"), size=self.cfg.DATA.PATCH_SIZE[1], concatenable=False),
                 ]
             else:
                 input_axes += [
-                    SpaceInputAxis(id=AxisId("z"), size=self.cfg.DATA.PATCH_SIZE[0]),
-                    SpaceInputAxis(id=AxisId("y"), size=self.cfg.DATA.PATCH_SIZE[1]),
-                    SpaceInputAxis(id=AxisId("x"), size=self.cfg.DATA.PATCH_SIZE[2]),
+                    SpaceInputAxis(id=AxisId("z"), size=self.cfg.DATA.PATCH_SIZE[0], concatenable=False),
+                    SpaceInputAxis(id=AxisId("y"), size=self.cfg.DATA.PATCH_SIZE[1], concatenable=False),
+                    SpaceInputAxis(id=AxisId("x"), size=self.cfg.DATA.PATCH_SIZE[2], concatenable=False),
                 ]
             data_descr = IntervalOrRatioDataDescr(type="float32")
             input_descr = InputTensorDescr(
@@ -1743,17 +1737,17 @@ class BiaPy:
                                 ),
                             )
                         elif letter == "z":
-                            input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[0]))
+                            input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[0], concatenable=False))
                         elif letter == "y":
                             if self.cfg.PROBLEM.NDIM == "2D":
-                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[0]))
+                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[0], concatenable=False))
                             else:
-                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[1]))
+                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[1], concatenable=False))
                         elif letter == "x":
                             if self.cfg.PROBLEM.NDIM == "2D":
-                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[1]))
+                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[1], concatenable=False))
                             else:
-                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[2]))
+                                input_axes.append(SpaceInputAxis(id=AxisId(str(letter)), size=test_tensor.shape[2], concatenable=False))
 
                     input_descr = InputTensorDescr(
                         id=TensorId(input.name),

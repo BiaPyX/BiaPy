@@ -140,3 +140,46 @@ def test_model_2d_on_3d_planes(problem, opts, planes):
     cfg.freeze()
     assert model_2d_on_3d_planes(cfg) == planes
     assert not cfg.TEST.MODEL_2D_ON_3D.ENABLE
+
+
+def test_in_memory_image_axes_kept():
+    # predict()'s image is taken in the order given, not guessed from the sizes of its axes
+    from biapy.data.data_manipulation import prepare_in_memory_test_data
+
+    for shape, is_3d, expected in [
+        ((128, 64, 128, 1), True, (128, 64, 128, 1)),  # e.g. a resliced stack: more slices than rows
+        ((2, 64, 64, 3), True, (2, 64, 64, 3)),  # fewer slices than channels
+        ((30, 20, 10), True, (30, 20, 10, 1)),
+        ((1, 30, 20, 10, 1), True, (30, 20, 10, 1)),
+        ((20, 10), False, (20, 10, 1)),
+        ((2, 10, 3), False, (2, 10, 3)),
+    ]:
+        X, Y, _ = prepare_in_memory_test_data(np.zeros(shape), np.zeros(shape), is_3d=is_3d)
+        assert X.sample_list[0].img.shape == Y.sample_list[0].img.shape == expected
+    with pytest.raises(ValueError, match="Expected a"):
+        prepare_in_memory_test_data(np.zeros((2, 3, 4, 5, 6)), is_3d=True)
+
+
+def test_predict_slices_reuses_empty():
+    # All-zero slices (padding) are predicted once; the result and the progress are those of predicting them all
+    from types import SimpleNamespace
+
+    import torch
+
+    from biapy.engine.workflow_utils.model_2d_on_3d import Model2DOn3DMixin
+
+    called = []
+
+    def model(a):
+        called.append(len(a))
+        return torch.from_numpy(a.sum(-1, keepdims=True) * 2 + 1).permute(0, 3, 1, 2)
+
+    w = Model2DOn3DMixin()
+    w.cfg = SimpleNamespace(TRAIN=SimpleNamespace(BATCH_SIZE=2), TEST=SimpleNamespace(AUGMENTATION=False))
+    w.model_call_func, w.axes_order_back = model, (0, 2, 3, 1)
+    x = np.zeros((7, 4, 5, 2), np.float32)
+    x[[1, 4]] = np.random.rand(2, 4, 5, 2)
+    steps = []
+    out = w._m2d3d_predict_slices(x, steps.append)
+    assert np.allclose(out, x.sum(-1, keepdims=True) * 2 + 1)
+    assert sum(called) == 3 and sum(steps) == 7

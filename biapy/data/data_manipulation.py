@@ -812,6 +812,27 @@ def load_and_prepare_test_data(
     return X_test, Y_test, test_filenames
 
 
+def _in_memory_layout(image: NDArray, is_3d: bool, filename: str) -> NDArray:
+    """
+    ``image`` as ``(Z, Y, X, C)`` (3D) or ``(Y, X, C)`` (2D), given in that order with or without the channel axis.
+
+    The axes are not guessed from their sizes (as for files without axes information): e.g. a stack with fewer
+    slices than channels, or with more slices than rows, keeps its order.
+    """
+    ndim = 4 if is_3d else 3
+    image = np.asarray(image)
+    while image.ndim > ndim and image.shape[0] == 1:  # batch axis
+        image = image[0]
+    if image.ndim == ndim - 1:
+        image = image[..., None]
+    if image.ndim != ndim:
+        raise ValueError(
+            f"Expected a {'(Z, Y, X, C)' if is_3d else '(Y, X, C)'} image (the channel axis can be left out), got "
+            f"shape {image.shape} ({filename})"
+        )
+    return image
+
+
 def prepare_in_memory_test_data(
     image: NDArray,
     gt: Optional[NDArray] = None,
@@ -830,8 +851,8 @@ def prepare_in_memory_test_data(
     Parameters
     ----------
     image : NDArray
-        Raw input image, reshaped to BiaPy's layout (``(Y, X, C)`` in 2D, ``(Z, Y, X, C)``
-        in 3D), exactly as disk-loaded images are.
+        Raw input image, ``(Y, X, C)`` in 2D and ``(Z, Y, X, C)`` in 3D. The channel axis can be left out
+        and a leading batch axis of size 1 is dropped; the axes are not reordered.
 
     gt : NDArray, optional
         Ground truth associated to ``image``. Only needed when metrics are requested.
@@ -852,10 +873,7 @@ def prepare_in_memory_test_data(
     test_filenames : list of str
         List with the (synthetic) test filename.
     """
-    if is_3d:
-        image = ensure_3d_shape(image.squeeze(), path=filename)
-    else:
-        image = ensure_2d_shape(image.squeeze(), path=filename)
+    image = _in_memory_layout(image, is_3d, filename)
 
     X_test = BiaPyDataset(
         dataset_info=[DatasetFile(path=filename)],
@@ -864,10 +882,7 @@ def prepare_in_memory_test_data(
 
     Y_test = None
     if gt is not None:
-        if is_3d:
-            gt = ensure_3d_shape(gt.squeeze(), path=filename)
-        else:
-            gt = ensure_2d_shape(gt.squeeze(), path=filename)
+        gt = _in_memory_layout(gt, is_3d, filename)
         Y_test = BiaPyDataset(
             dataset_info=[DatasetFile(path=filename)],
             sample_list=[DataSample(fid=0, coords=None, img=gt)],
