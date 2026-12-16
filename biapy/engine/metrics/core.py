@@ -2084,6 +2084,7 @@ def detection_metrics(
         _pred = np.array(pred_points, dtype=np.float32)
     else:
         _pred = np.zeros((0, 3), dtype=np.float32)
+    pred_coords = _pred.copy()
 
     TP, FP, FN = 0, 0, 0
     tag = ["FN" for x in _true]
@@ -2183,7 +2184,7 @@ def detection_metrics(
     fp_coords = np.zeros((len(fp_preds), _pred.shape[-1]))
     pred_fp_class = [-1] * len(fp_preds)
     for i in range(len(fp_preds)):
-        fp_coords[i] = _pred[fp_preds[i] - 1]
+        fp_coords[i] = pred_coords[fp_preds[i] - 1]
         if class_metrics:
             assert pred_classes is not None
             pred_fp_class[i] = int(pred_classes[fp_preds[i] - 1])
