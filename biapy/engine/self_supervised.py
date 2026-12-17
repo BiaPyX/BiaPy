@@ -33,7 +33,7 @@ from biapy.data.post_processing.post_processing import (
     ensemble8_2d_predictions,
     ensemble16_3d_predictions,
 )
-from biapy.data.data_manipulation import save_tif
+from biapy.data.data_manipulation import save_tif, unpad_to_shape
 from biapy.utils.misc import (
     to_pytorch_format,
     to_numpy_format,
@@ -610,42 +610,13 @@ class Self_supervised_Workflow(Base_Workflow):
         if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
             reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
             if reflected_orig_shape != pred.shape:
-                if self.cfg.PROBLEM.NDIM == "2D":
-                    pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :
-                        ]
-                    if self.cfg.PROBLEM.SELF_SUPERVISED.PRETEXT_TASK == "masking":
-                        pred_mask = pred_mask[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                        pred_visi = pred_visi[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                else:
-                    pred = pred[
-                        :,
-                        -reflected_orig_shape[1] :,
-                        -reflected_orig_shape[2] :,
-                        -reflected_orig_shape[3] :,
-                    ]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
-                    if self.cfg.PROBLEM.SELF_SUPERVISED.PRETEXT_TASK == "masking":
-                        pred_mask = pred_mask[
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]  # type: ignore
-                        pred_visi = pred_visi[
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]  # type: ignore
+                shape = self.current_sample["reflected_orig_shape"]
+                pred = unpad_to_shape(pred, shape)
+                if self.current_sample["Y"] is not None:
+                    self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], shape)
+                if self.cfg.PROBLEM.SELF_SUPERVISED.PRETEXT_TASK == "masking":
+                    pred_mask = unpad_to_shape(pred_mask, shape)  # type: ignore
+                    pred_visi = unpad_to_shape(pred_visi, shape)  # type: ignore
 
         # Resize prediction to the native GT shape.
         if self.cfg.DATA.PREPROCESS.TEST and "rescaled_shape" in self.current_sample:

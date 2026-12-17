@@ -25,7 +25,7 @@ from biapy.data.data_3D_manipulation import (
     merge_3D_data_with_overlap,
 )
 from biapy.engine.base_workflow import Base_Workflow
-from biapy.data.data_manipulation import save_tif
+from biapy.data.data_manipulation import save_tif, unpad_to_shape
 from biapy.utils.misc import (
     to_pytorch_format,
     to_numpy_format,
@@ -479,26 +479,10 @@ class Denoising_Workflow(Base_Workflow):
         if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
             reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
             if reflected_orig_shape != pred.shape:
-                if self.cfg.PROBLEM.NDIM == "2D":
-                    pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :
-                        ]
-                else:
-                    pred = pred[
-                        :,
-                        -reflected_orig_shape[1] :,
-                        -reflected_orig_shape[2] :,
-                        -reflected_orig_shape[3] :,
-                    ]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                shape = self.current_sample["reflected_orig_shape"]
+                pred = unpad_to_shape(pred, shape)
+                if self.current_sample["Y"] is not None:
+                    self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], shape)
 
         # Resize prediction to the native GT shape.
         if self.cfg.DATA.PREPROCESS.TEST and "rescaled_shape" in self.current_sample:

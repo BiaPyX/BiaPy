@@ -165,7 +165,8 @@ def test_predict_slices_reuses_empty():
 
     called = []
 
-    def model(a):
+    def model(a, apply_act=True):
+        assert not apply_act
         called.append(len(a))
         return torch.from_numpy(a.sum(-1, keepdims=True) * 2 + 1).permute(0, 3, 1, 2)
 
@@ -178,3 +179,18 @@ def test_predict_slices_reuses_empty():
     out = w._m2d3d_predict_slices(x, steps.append)
     assert np.allclose(out, x.sum(-1, keepdims=True) * 2 + 1)
     assert sum(called) == 3 and sum(steps) == 7
+
+
+def test_pad_to_shape_centered():
+    from biapy.data.data_manipulation import pad_to_shape, unpad_to_shape
+
+    for shape, target in [((5, 7, 1), (8, 8, 1)), ((3, 6, 4, 2), (4, 9, 4, 2))]:
+        img = np.random.rand(*shape)
+        p = pad_to_shape(img, target, mode="constant")
+        assert p.shape[:-1] == target[:-1]
+        for ax, (s, t) in enumerate(zip(shape[:-1], target[:-1])):
+            assert np.argmax(np.moveaxis(p, ax, 0).reshape(t, -1).any(1)) == (t - s) // 2
+        assert np.array_equal(unpad_to_shape(p[None], shape)[0], img)
+    # Upscaled prediction of the padded image (super-resolution)
+    up = np.kron(pad_to_shape(np.ones((5, 7, 1)), (8, 8, 1), mode="constant"), np.ones((2, 2, 1)))
+    assert unpad_to_shape(up[None], (5, 7, 1), scale=(2, 2)).all()

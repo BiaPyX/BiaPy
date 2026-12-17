@@ -42,7 +42,7 @@ from biapy.data.pre_processing import create_detection_masks
 from biapy.engine.workflow_utils.model_2d_on_3d import test_cfg_3d
 from biapy.engine.base_workflow import Base_Workflow
 from biapy.data.data_3D_manipulation import order_dimensions, looks_like_hdf5
-from biapy.data.data_manipulation import save_tif, decide_dtype
+from biapy.data.data_manipulation import save_tif, decide_dtype, unpad_to_shape
 from biapy.data.dataset import PatchCoords
 
 
@@ -1155,15 +1155,7 @@ class Detection_Workflow(Base_Workflow):
             if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
                 reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
                 if reflected_orig_shape != pred.shape:
-                    if self.cfg.PROBLEM.NDIM == "2D":
-                        pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]
-                    else:
-                        pred = pred[
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                    pred = unpad_to_shape(pred, self.current_sample["reflected_orig_shape"])
 
     def torchvision_model_call(self, in_img: torch.Tensor, is_train: bool = False) -> torch.Tensor | None:
         """

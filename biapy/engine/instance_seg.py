@@ -75,7 +75,7 @@ from biapy.utils.misc import (
     crop_border_tensor,
     blackout_border_numpy,
 )
-from biapy.data.data_manipulation import read_img_as_ndarray, save_tif
+from biapy.data.data_manipulation import read_img_as_ndarray, save_tif, unpad_to_shape
 from biapy.data.data_3D_manipulation import (
     chunked_tile_grid,
     read_chunked_data,
@@ -1709,15 +1709,7 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
                 reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
                 if reflected_orig_shape != pred.shape:
-                    if self.cfg.PROBLEM.NDIM == "2D":
-                        pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]
-                    else:
-                        pred = pred[
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                    pred = unpad_to_shape(pred, self.current_sample["reflected_orig_shape"])
 
             pred = self.apply_roi_mask(pred)
 

@@ -41,7 +41,7 @@ from biapy.data.data_3D_manipulation import (
     crop_3D_data_with_overlap,
     merge_3D_data_with_overlap,
 )
-from biapy.data.data_manipulation import save_tif
+from biapy.data.data_manipulation import save_tif, unpad_to_shape
 from biapy.data.norm import undo_image_norm, resolve_fixed_norm_info, normalize_image, target_norm_is_fixed
 from biapy.data.pre_processing import resize_images
 
@@ -824,26 +824,10 @@ class Image_to_Image_Workflow(Base_Workflow):
         if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
             reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
             if reflected_orig_shape != pred.shape:
-                if self.cfg.PROBLEM.NDIM == "2D":
-                    pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :
-                        ]
-                else:
-                    pred = pred[
-                        :,
-                        -reflected_orig_shape[1] :,
-                        -reflected_orig_shape[2] :,
-                        -reflected_orig_shape[3] :,
-                    ]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                shape = self.current_sample["reflected_orig_shape"]
+                pred = unpad_to_shape(pred, shape)
+                if self.current_sample["Y"] is not None:
+                    self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], shape)
 
         # Resize prediction to the native GT shape.
         if self.cfg.DATA.PREPROCESS.TEST and "rescaled_shape" in self.current_sample:

@@ -29,7 +29,7 @@ from biapy.data.data_3D_manipulation import (
     crop_3D_data_with_overlap,
     merge_3D_data_with_overlap,
 )
-from biapy.data.data_manipulation import save_tif
+from biapy.data.data_manipulation import save_tif, unpad_to_shape
 from biapy.utils.misc import to_pytorch_format, crop_border_tensor, MetricLogger
 from biapy.engine.base_workflow import Base_Workflow
 from biapy.engine.metrics import loss_encapsulation, continuous_image_loss_registry, resolve_weighted_composite_loss
@@ -472,26 +472,9 @@ class Super_resolution_Workflow(Base_Workflow):
             _spatial = tuple(_orig_shape[i] * _upscaling[i] for i in range(len(_upscaling)))
             reflected_orig_shape = (1,) + _spatial + _orig_shape[len(_upscaling) :]
             if reflected_orig_shape != pred.shape:
-                if self.cfg.PROBLEM.NDIM == "2D":
-                    pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :
-                        ]
-                else:
-                    pred = pred[
-                        :,
-                        -reflected_orig_shape[1] :,
-                        -reflected_orig_shape[2] :,
-                        -reflected_orig_shape[3] :,
-                    ]  # type: ignore
-                    if self.current_sample["Y"] is not None:
-                        self.current_sample["Y"] = self.current_sample["Y"][
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                pred = unpad_to_shape(pred, _orig_shape, scale=_upscaling)
+                if self.current_sample["Y"] is not None:
+                    self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], _spatial)
 
         # Resize prediction to the native HR GT shape.
         if self.cfg.DATA.PREPROCESS.TEST and "rescaled_shape" in self.current_sample:

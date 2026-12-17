@@ -2402,8 +2402,9 @@ class Config:
         # combine the three predictions (as Cellpose's 3D mode). "xz"/"yz" are not available in SUPER_RESOLUTION, nor
         # for instance channels 'H' and 'V'.
         _C.TEST.MODEL_2D_ON_3D.PLANES = ["xy"]
-        # How the predictions of the planes are combined, channel by channel: "mean", "median" or "max". "auto" is
-        # "mean". Not used with one plane. Flow channels ('Gv', 'Gh') are averaged per axis, giving also 'Gz'.
+        # How the predictions of the planes are combined, channel by channel and before the model's activations (as
+        # Cellpose): "mean", "median" or "max". "auto" is "mean". Not used with one plane. Flow channels ('Gv', 'Gh')
+        # are averaged per axis, giving also 'Gz'.
         _C.TEST.MODEL_2D_ON_3D.FUSION = "auto"
         # Z/XY voxel size ratio. Before predicting the "xz"/"yz" planes z is resized by it, and back after. -1 takes
         # it from DATA.TEST.RESOLUTION ((z, y, x); 1 if it has only (y, x)).

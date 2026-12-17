@@ -17,7 +17,7 @@ from skimage.filters import threshold_otsu
 from biapy.data.data_3D_manipulation import read_chunked_data
 from biapy.data.dataset import PatchCoords
 from biapy.engine.base_workflow import Base_Workflow
-from biapy.data.data_manipulation import check_masks, save_tif
+from biapy.data.data_manipulation import check_masks, save_tif, unpad_to_shape
 from biapy.utils.misc import to_pytorch_format, to_numpy_format, crop_border_tensor, MetricLogger, build_preview_spec
 from biapy.engine.metrics import (
     segmentation_metric,
@@ -274,15 +274,7 @@ class Semantic_Segmentation_Workflow(Base_Workflow):
             if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE:
                 reflected_orig_shape = (1,) + self.current_sample["reflected_orig_shape"]
                 if reflected_orig_shape != pred.shape:
-                    if self.cfg.PROBLEM.NDIM == "2D":
-                        pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]
-                    else:
-                        pred = pred[
-                            :,
-                            -reflected_orig_shape[1] :,
-                            -reflected_orig_shape[2] :,
-                            -reflected_orig_shape[3] :,
-                        ]
+                    pred = unpad_to_shape(pred, self.current_sample["reflected_orig_shape"])
 
             pred = self.apply_roi_mask(pred)
 

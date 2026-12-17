@@ -2929,8 +2929,8 @@ def pad_to_shape(img: NDArray, crop_shape: Tuple[int, ...], verbose: bool = Fals
     """
     Pad an image up to ``crop_shape`` on any spatial axis smaller than it.
 
-    Padding is prepended on each too-small axis, so the original content stays at the bottom-right
-    corner. Axes already ``>= crop_shape`` are left untouched. The fill is controlled by ``mode``
+    The padding is split around the image (centered, as Cellpose), the extra pixel of an odd amount after it. Axes
+    already ``>= crop_shape`` are left untouched. :func:`unpad_to_shape` undoes it. The fill is controlled by ``mode``
     (mirror by default, or zeros with ``mode="constant"``).
 
     Parameters
@@ -2954,51 +2954,34 @@ def pad_to_shape(img: NDArray, crop_shape: Tuple[int, ...], verbose: bool = Fals
     img : 3D/4D Numpy array
         Image padded. E.g. ``(y, x, channels)`` for 2D and ``(z, y, x, channels)`` for 3D.
     """
-    if img.ndim == 4 and len(crop_shape) < 4:
+    if img.ndim in (3, 4) and len(crop_shape) < img.ndim:
         raise ValueError(
-            f"'crop_shape' needs to have 4 at least values as the input array has 4 dims. Provided crop_shape: {crop_shape}"
+            f"'crop_shape' needs to have {img.ndim} at least values as the input array has {img.ndim} dims. "
+            f"Provided crop_shape: {crop_shape}"
         )
-    if img.ndim == 3 and len(crop_shape) < 3:
-        raise ValueError(
-            f"'crop_shape' needs to have 3 at least values as the input array has 3 dims. Provided crop_shape: {crop_shape}"
-        )
-
-    if img.ndim == 4:
-        if img.shape[0] < crop_shape[0]:
-            diff = crop_shape[0] - img.shape[0]
-            o_shape = img.shape
-            img = np.pad(img, ((diff, 0), (0, 0), (0, 0), (0, 0)), mode)
-            if verbose:
-                print("Reflected from {} to {}".format(o_shape, img.shape))
-
-        if img.shape[1] < crop_shape[1]:
-            diff = crop_shape[1] - img.shape[1]
-            o_shape = img.shape
-            img = np.pad(img, ((0, 0), (diff, 0), (0, 0), (0, 0)), mode)
-            if verbose:
-                print("Reflected from {} to {}".format(o_shape, img.shape))
-
-        if img.shape[2] < crop_shape[2]:
-            diff = crop_shape[2] - img.shape[2]
-            o_shape = img.shape
-            img = np.pad(img, ((0, 0), (0, 0), (diff, 0), (0, 0)), mode)
-            if verbose:
-                print("Reflected from {} to {}".format(o_shape, img.shape))
-    else:
-        if img.shape[0] < crop_shape[0]:
-            diff = crop_shape[0] - img.shape[0]
-            o_shape = img.shape
-            img = np.pad(img, ((diff, 0), (0, 0), (0, 0)), mode)
-            if verbose:
-                print("Reflected from {} to {}".format(o_shape, img.shape))
-
-        if img.shape[1] < crop_shape[1]:
-            diff = crop_shape[1] - img.shape[1]
-            o_shape = img.shape
-            img = np.pad(img, ((0, 0), (diff, 0), (0, 0)), mode)
-            if verbose:
-                print("Reflected from {} to {}".format(o_shape, img.shape))
+    diff = [max(0, c - s) for s, c in zip(img.shape[:-1], crop_shape)]
+    if not any(diff):
+        return img
+    o_shape = img.shape
+    img = np.pad(img, [(d // 2, d - d // 2) for d in diff] + [(0, 0)], mode)
+    if verbose:
+        print("Reflected from {} to {}".format(o_shape, img.shape))
     return img
+
+
+def unpad_to_shape(img: NDArray, shape: Tuple[int, ...], scale: Optional[Tuple[int, ...]] = None) -> NDArray:
+    """
+    Undo :func:`pad_to_shape` on ``img``, ``(b, [z,] y, x, c)``: its spatial axes cropped to ``shape``.
+
+    ``shape`` is the spatial shape before padding (``([z,] y, x[, c])``, channels ignored). ``scale``: size of
+    ``img`` per pixel of the padded image on each spatial axis (e.g. super-resolution's upscaling).
+    """
+    scale = scale or (1,) * (img.ndim - 2)
+    sl = [slice(None)]
+    for a, b, u in zip(img.shape[1:-1], shape, scale):
+        o = (a // u - b) // 2 * u
+        sl.append(slice(o, o + b * u))
+    return img[tuple(sl)]
 
 
 def enlarge_coords(

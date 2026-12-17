@@ -31,7 +31,7 @@ from numpy.typing import NDArray
 from skimage.transform import resize
 
 from biapy.utils.misc import is_main_process, to_numpy_format
-from biapy.data.data_manipulation import pad_to_shape
+from biapy.data.data_manipulation import pad_to_shape, unpad_to_shape
 from biapy.data.post_processing.gradient_tracking import _estimate_cell_radius
 
 
@@ -94,10 +94,7 @@ class CellposeTestPhaseMixin:
         """Return the native (pre-reflect) content of ``current_sample["X"]`` as ``(1, [z,] y, x, c)``."""
         X = self.current_sample["X"]
         if self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE and "reflected_orig_shape" in self.current_sample:
-            ros = self.current_sample["reflected_orig_shape"]  # ([z,] y, x, c)
-            if self.dims == 2:
-                return X[:, -ros[0]:, -ros[1]:, :]
-            return X[:, -ros[0]:, -ros[1]:, -ros[2]:, :]
+            return unpad_to_shape(X, self.current_sample["reflected_orig_shape"])
         return X
 
     def _cellpose_center_patch(self, x: NDArray, pshape) -> Tuple[NDArray, tuple]:
@@ -189,7 +186,7 @@ class CellposeTestPhaseMixin:
             iy, ix = (1, 2) if is_3d else (0, 1)
             reflect = self.cfg.DATA.REFLECT_TO_COMPLETE_SHAPE and "reflected_orig_shape" in self.current_sample
 
-            # Native (pre-reflect) content of X, recovered from the bottom-right of the reflected image.
+            # Native (pre-reflect) content of X
             X_native = self._cellpose_native_view()
             native_shape = tuple(X_native.shape[1:])  # ([z,] y, x, c)
 
@@ -215,8 +212,7 @@ class CellposeTestPhaseMixin:
             if self.current_sample.get("Y") is not None:
                 Y_native = self.current_sample["Y"]
                 if reflect:
-                    Y_native = (Y_native[:, -native_shape[0]:, -native_shape[1]:, :] if not is_3d
-                                else Y_native[:, -native_shape[0]:, -native_shape[1]:, -native_shape[2]:, :])
+                    Y_native = unpad_to_shape(Y_native, native_shape)
                 self.current_sample["Y"], _ = _rescale_native(Y_native, 0)
 
             self.current_sample["cellpose_orig_shape"] = native_shape        # -> prediction resized back to this

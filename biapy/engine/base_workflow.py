@@ -99,6 +99,7 @@ from biapy.data.data_manipulation import (
     read_img_as_ndarray,
     save_tif,
     resize,
+    unpad_to_shape,
 )
 from biapy.data.pre_processing import resize_images
 from biapy.data.post_processing.post_processing import (
@@ -955,7 +956,9 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                 else:
                     pred = outputs[0]
         elif self.cfg.MODEL.SOURCE == "bmz":
-            pred = self.apply_model_activations(self.bmz_model_call(in_img, is_train), training=is_train)
+            pred = self.bmz_model_call(in_img, is_train)
+            if apply_act:
+                pred = self.apply_model_activations(pred, training=is_train)
         elif self.cfg.MODEL.SOURCE == "torchvision":
             pred = self.torchvision_model_call(in_img, is_train)
         
@@ -2424,10 +2427,17 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
             if not self.cfg.TEST.REUSE_PREDICTIONS:
                 original_data_shape = self.current_sample["X"].shape
 
+                # One tile along an axis of the patch size whose completion to it (pad_to_shape) is the padding
+                overlap, padding = list(self.cfg.DATA.TEST.OVERLAP), list(self.cfg.DATA.TEST.PADDING)
+                orig = self.current_sample.get("reflected_orig_shape", original_data_shape[1:])
+                for i, (s, p, o) in enumerate(zip(original_data_shape[1:-1], self.cfg.DATA.PATCH_SIZE, orig)):
+                    if s == p and (p - o) // 2 >= padding[i]:
+                        overlap[i] = padding[i] = 0
+                overlap, padding = tuple(overlap), tuple(padding)
                 # Crop if necessary. With 'DATA.TEST.FORCE_PADDING' also images of the patch size, so they get the
                 # padding too
                 tile_sample = self.current_sample["X"].shape[1:-1] != self.cfg.DATA.PATCH_SIZE[:-1] or (
-                    self.cfg.DATA.TEST.FORCE_PADDING and any(p > 0 for p in self.cfg.DATA.TEST.PADDING)
+                    self.cfg.DATA.TEST.FORCE_PADDING and any(p > 0 for p in padding)
                 )
                 if tile_sample:
                     # Copy X to be used later in full image
@@ -2451,8 +2461,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                             self.current_sample["X"],
                             self.cfg.DATA.PATCH_SIZE,
                             data_mask=self.current_sample["Y"],
-                            overlap=self.cfg.DATA.TEST.OVERLAP,
-                            padding=self.cfg.DATA.TEST.PADDING,
+                            overlap=overlap,
+                            padding=padding,
                             verbose=self.cfg.TEST.VERBOSE,
                             pad_type=self.padding_type,
                         )
@@ -2466,8 +2476,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                             self.current_sample["X"], _ = crop_3D_data_with_overlap(  # type: ignore
                                 self.current_sample["X"][0],
                                 self.cfg.DATA.PATCH_SIZE,
-                                overlap=self.cfg.DATA.TEST.OVERLAP,
-                                padding=self.cfg.DATA.TEST.PADDING,
+                                overlap=overlap,
+                                padding=padding,
                                 verbose=self.cfg.TEST.VERBOSE,
                                 median_padding=self.cfg.DATA.TEST.MEDIAN_PADDING,
                                 pad_type=self.padding_type,
@@ -2476,8 +2486,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                                 self.current_sample["Y"], _ = crop_3D_data_with_overlap(  # type: ignore
                                     self.current_sample["Y"][0],
                                     self.cfg.DATA.PATCH_SIZE[:-1] + (self.current_sample["Y"].shape[-1],),
-                                    overlap=self.cfg.DATA.TEST.OVERLAP,
-                                    padding=self.cfg.DATA.TEST.PADDING,
+                                    overlap=overlap,
+                                    padding=padding,
                                     verbose=self.cfg.TEST.VERBOSE,
                                     median_padding=self.cfg.DATA.TEST.MEDIAN_PADDING,
                                     pad_type=self.padding_type,
@@ -2489,8 +2499,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                                 self.current_sample["X"][0],
                                 self.cfg.DATA.PATCH_SIZE,
                                 data_mask=self.current_sample["Y"],
-                                overlap=self.cfg.DATA.TEST.OVERLAP,
-                                padding=self.cfg.DATA.TEST.PADDING,
+                                overlap=overlap,
+                                padding=padding,
                                 verbose=self.cfg.TEST.VERBOSE,
                                 median_padding=self.cfg.DATA.TEST.MEDIAN_PADDING,
                                 pad_type=self.padding_type,
@@ -2513,16 +2523,16 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                         pred = f_name(
                             pred,
                             original_data_shape[:-1] + (pred.shape[-1],),
-                            padding=self.cfg.DATA.TEST.PADDING,
-                            overlap=self.cfg.DATA.TEST.OVERLAP,
+                            padding=padding,
+                            overlap=overlap,
                             verbose=self.cfg.TEST.VERBOSE,
                         )
                         if self.current_sample["Y"] is not None:
                             self.current_sample["Y"] = f_name(
                                 self.current_sample["Y"],
                                 original_data_shape[:-1] + (self.current_sample["Y"].shape[-1],),
-                                padding=self.cfg.DATA.TEST.PADDING,
-                                overlap=self.cfg.DATA.TEST.OVERLAP,
+                                padding=padding,
+                                overlap=overlap,
                                 verbose=self.cfg.TEST.VERBOSE,
                             )
                     else:
@@ -2530,8 +2540,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                             pred,
                             original_data_shape[:-1] + (pred.shape[-1],),
                             data_mask=self.current_sample["Y"],
-                            padding=self.cfg.DATA.TEST.PADDING,
-                            overlap=self.cfg.DATA.TEST.OVERLAP,
+                            padding=padding,
+                            overlap=overlap,
                             verbose=self.cfg.TEST.VERBOSE,
                         )
                         if self.current_sample["Y"] is not None:
@@ -2542,8 +2552,8 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                     self.current_sample["X"] = f_name(
                         self.current_sample["X"],
                         original_data_shape[:-1] + (self.current_sample["X"].shape[-1],),
-                        padding=self.cfg.DATA.TEST.PADDING,
-                        overlap=self.cfg.DATA.TEST.OVERLAP,
+                        padding=padding,
+                        overlap=overlap,
                         verbose=self.cfg.TEST.VERBOSE,
                     )
                     assert isinstance(pred, np.ndarray)
@@ -2599,17 +2609,14 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                             anti_aliasing=self.cfg.DATA.PREPROCESS.RESIZE.ANTI_ALIASING,
                         )[0]
                 elif _cp_native is not None:
-                    # Cellpose test rescale: crop the zero-padding (valid region at the bottom-right)
-                    # and resize the flows/foreground back to native, so the saved raw output is native.
+                    # Cellpose test rescale: crop the zero-padding and resize the flows/foreground back to native,
+                    # so the saved raw output is native.
                     _resized = self.current_sample.get("cellpose_resized_shape")
                     if _resized is not None:
-                        ry = int(_resized[0] if self.dims == 2 else _resized[1])
-                        rx = int(_resized[1] if self.dims == 2 else _resized[2])
-                        if pred.shape[-3] > ry or pred.shape[-2] > rx:
-                            pred = pred[..., -ry:, -rx:, :]
-                            self.current_sample["X"] = self.current_sample["X"][..., -ry:, -rx:, :]
-                            if self.current_sample["Y"] is not None:
-                                self.current_sample["Y"] = self.current_sample["Y"][..., -ry:, -rx:, :]
+                        pred = unpad_to_shape(pred, _resized)
+                        self.current_sample["X"] = unpad_to_shape(self.current_sample["X"], _resized)
+                        if self.current_sample["Y"] is not None:
+                            self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], _resized)
                     native_spatial = tuple(int(s) for s in _cp_native[:-1])
                     if self.cfg.TEST.VERBOSE:
                         print("Resizing Cellpose prediction from {} to native {}".format(pred.shape, native_spatial))
@@ -2640,39 +2647,11 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
                                     self.current_sample["reflected_orig_shape"]
                                 )
                             )
-                        if self.cfg.PROBLEM.NDIM == "2D":
-                            pred = pred[:, -reflected_orig_shape[1] :, -reflected_orig_shape[2] :]
-                            self.current_sample["X"] = self.current_sample["X"][
-                                :,
-                                -reflected_orig_shape[1] :,
-                                -reflected_orig_shape[2] :,
-                            ]
-                            if self.current_sample["Y"] is not None:
-                                self.current_sample["Y"] = self.current_sample["Y"][
-                                    :,
-                                    -reflected_orig_shape[1] :,
-                                    -reflected_orig_shape[2] :,
-                                ]
-                        else:
-                            pred = pred[
-                                :,
-                                -reflected_orig_shape[1] :,
-                                -reflected_orig_shape[2] :,
-                                -reflected_orig_shape[3] :,
-                            ]
-                            self.current_sample["X"] = self.current_sample["X"][
-                                :,
-                                -reflected_orig_shape[1] :,
-                                -reflected_orig_shape[2] :,
-                                -reflected_orig_shape[3] :,
-                            ]
-                            if self.current_sample["Y"] is not None:
-                                self.current_sample["Y"] = self.current_sample["Y"][
-                                    :,
-                                    -reflected_orig_shape[1] :,
-                                    -reflected_orig_shape[2] :,
-                                    -reflected_orig_shape[3] :,
-                                ]
+                        shape = self.current_sample["reflected_orig_shape"]
+                        pred = unpad_to_shape(pred, shape)
+                        self.current_sample["X"] = unpad_to_shape(self.current_sample["X"], shape)
+                        if self.current_sample["Y"] is not None:
+                            self.current_sample["Y"] = unpad_to_shape(self.current_sample["Y"], shape)
 
                 pred = self.apply_roi_mask(pred)
 

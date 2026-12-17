@@ -9,6 +9,7 @@ import os
 import numpy as np
 import torch
 from contextlib import contextmanager
+from functools import partial
 from typing import Dict, List, Sequence
 from numpy.typing import NDArray
 from yacs.config import CfgNode as CN
@@ -263,8 +264,9 @@ class Model2DOn3DMixin:
 
     def _m2d3d_predict_slices(self, x: NDArray, step=None) -> NDArray:
         """
-        Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices. ``step`` gets
-        the number of slices of each batch predicted. All-zero slices (padding) are predicted once.
+        Prediction of the 2D model (with its test-time augmentation, if any) of ``(n, y, x, c)`` slices, without its
+        activations. ``step`` gets the number of slices of each batch predicted. All-zero slices (padding) are predicted
+        once.
         """
         empty = ~x.reshape(len(x), -1).any(axis=1)
         if empty.sum() > 1:
@@ -282,7 +284,7 @@ class Model2DOn3DMixin:
                 preds = [
                     ensemble_predictions(
                         s,
-                        pred_func=self.model_call_func,
+                        pred_func=partial(self.model_call_func, apply_act=False),
                         axes_order_back=self.axes_order_back,
                         axes_order=self.axes_order,
                         device=self.test_device,
@@ -296,7 +298,7 @@ class Model2DOn3DMixin:
                     for s in x[i : i + bs]
                 ]
             else:
-                preds = [self.model_call_func(x[i : i + bs])]
+                preds = [self.model_call_func(x[i : i + bs], apply_act=False)]
             for p in preds:
                 if isinstance(p, dict):
                     p = torch.cat((p["pred"], p["class"]), dim=1) if "class" in p else p["pred"]
@@ -337,7 +339,9 @@ class Model2DOn3DMixin:
                 preds[plane] = from_plane_slices(p, plane, x.shape)
         fusion = "mean" if m.FUSION == "auto" else m.FUSION
         pred = fuse_planes(preds, self._m2d3d_names, fusion) if len(preds) > 1 else preds["xy"]
-        return torch.from_numpy(np.ascontiguousarray(pred)).permute(0, 4, 1, 2, 3).to(self.test_device)
+        # Planes fused before the activations, as Cellpose
+        pred = torch.from_numpy(np.ascontiguousarray(pred)).permute(0, 4, 1, 2, 3).to(self.test_device)
+        return self.apply_model_activations(pred)
 
     def _m2d3d_stacked_test_data(self, test_path: str, test_mask_path: str):
         """The 2D test images (and their ground truth), sorted by name, as one in-memory 3D image."""
