@@ -2742,7 +2742,9 @@ def check_bmz_tags(last_lines, has, has_not):
         print("BMZ tags check: no 'Package path:' line found in the log")
         return False
     with ZipFile(package_lines[-1].split("Package path:", 1)[1].strip()) as z:
-        tags = yaml.safe_load(z.read("rdf.yaml"))["tags"]
+        # bioimageio.spec >= 0.5.15 names it bioimageio.yaml (rdf.yaml before)
+        rdf = next(n for n in ("bioimageio.yaml", "rdf.yaml") if n in z.namelist())
+        tags = yaml.safe_load(z.read(rdf))["tags"]
     print(f"BMZ tags: {tags}")
     return all(t in tags for t in has) and not any(t in tags for t in has_not)
 
