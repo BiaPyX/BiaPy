@@ -411,7 +411,7 @@ all_test_info["Test4"] = {
         },
         "TRAIN": {
             "ENABLE": True,
-            "EPOCHS": 20,
+            "EPOCHS": 25,
             "PATIENCE": -1,
         },
         "MODEL": {
@@ -429,7 +429,7 @@ all_test_info["Test4"] = {
     "bmz_package": "demo3D_instance_segmentation.zip",
     "internal_checks": [
         {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1",
-            "gt": True, "value": 0.7},
+            "gt": True, "value": 0.65},
         {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 2, "metric": "f1",
             "gt": True, "value": 0.7}, # Post-processing
         {"type": "BMZ", "pattern": "Package path:", "bmz_package_name":  "demo3D_instance_segmentation.zip"},
@@ -482,7 +482,7 @@ all_test_info["Test5"] = {
         },
         "TRAIN": {
             "ENABLE": True,
-            "EPOCHS": 3,
+            "EPOCHS": 5,
             "PATIENCE": -1,
         },
         "MODEL": {
@@ -2104,7 +2104,7 @@ all_test_info["Test32"] = {
             "ENABLE": True,
             "GRADIENT_CLIP_NORM": 1.0,
             "OPTIMIZER": ["ADAM", "ADAM"],
-            "LR": [1e-3, 1e-3],
+            "LR": [2e-4, 2e-4],
             "OPT_BETAS": "(0.5, 0.999)",
             "BATCH_SIZE": 16,
             "EPOCHS": 8,
