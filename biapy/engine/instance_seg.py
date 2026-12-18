@@ -2674,51 +2674,56 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         if self.cfg.MODEL.SOURCE != "torchvision":
             super().print_stats(image_counter)
 
-            if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
+            # Matching stats can be missing even with GT (e.g. TEST.BY_CHUNKS "chunk_by_chunk"): print no empty headers
+            has_stats = bool(self.stats["inst_stats_merge_patches"] or self.stats["inst_stats"])
+            has_stats_post = bool(
+                self.post_processing["instance_post"]
+                and (self.stats["inst_stats_merge_patches_post"] or self.stats["inst_stats_post"])
+            )
+            if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular" and (has_stats or has_stats_post):
                 print("Instance segmentation specific metrics:")
-            if self.cfg.TEST.MATCHING_STATS and (self.cfg.DATA.TEST.LOAD_GT or self.cfg.DATA.TEST.USE_VAL_AS_TEST):
                 for i in range(len(self.cfg.TEST.MATCHING_STATS_THS)):
-                    if self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "regular":
+                    if has_stats:
                         print("IoU TH={}".format(self.cfg.TEST.MATCHING_STATS_THS[i]))
+                    # Merge patches
+                    if self.stats["inst_stats_merge_patches"]:
+                        print("      Merge patches:")
+                        print(f"      {self.stats['inst_stats_merge_patches'][i]}")
+                    # Full image
+                    if self.stats["inst_stats"]:
+                        print("      Full image:")
+                        print(f"      {self.stats['inst_stats'][i]}")
+                    if has_stats_post:
+                        print("IoU (post-processing) TH={}".format(self.cfg.TEST.MATCHING_STATS_THS[i]))
                         # Merge patches
-                        if self.stats["inst_stats_merge_patches"]:
-                            print("      Merge patches:")
-                            print(f"      {self.stats['inst_stats_merge_patches'][i]}")
+                        if self.stats["inst_stats_merge_patches_post"]:
+                            print("      Merge patches (post-processing):")
+                            print(f"      {self.stats['inst_stats_merge_patches_post'][i]}")
                         # Full image
-                        if self.stats["inst_stats"]:
-                            print("      Full image:")
-                            print(f"      {self.stats['inst_stats'][i]}")
+                        if self.stats["inst_stats_post"]:
+                            print("      Full image (post-processing):")
+                            print(f"      {self.stats['inst_stats_post'][i]}")
+
+                    # Multi-head: instances + classification
+                    if self.separated_class_channel:
+                        # Merge patches
+                        if self.stats["class_stats_merge_patches"]:
+                            print(f"      Merge patches classification IoU: {self.stats['class_stats_merge_patches']}")
+                        # Full image
+                        if self.stats["class_stats"]:
+                            print(f"      Full image classification IoU: {self.stats['class_stats']}")
+
                         if self.post_processing["instance_post"]:
-                            print("IoU (post-processing) TH={}".format(self.cfg.TEST.MATCHING_STATS_THS[i]))
                             # Merge patches
-                            if self.stats["inst_stats_merge_patches_post"]:
-                                print("      Merge patches (post-processing):")
-                                print(f"      {self.stats['inst_stats_merge_patches_post'][i]}")
+                            if self.stats["class_stats_merge_patches_post"]:
+                                print(
+                                    f"      Merge patches classification IoU (post-processing): {self.stats['class_stats_merge_patches_post']}"
+                                )
                             # Full image
-                            if self.stats["inst_stats_post"]:
-                                print("      Full image (post-processing):")
-                                print(f"      {self.stats['inst_stats_post'][i]}")
-
-                        # Multi-head: instances + classification
-                        if self.separated_class_channel:
-                            # Merge patches
-                            if self.stats["class_stats_merge_patches"]:
-                                print(f"      Merge patches classification IoU: {self.stats['class_stats_merge_patches']}")
-                            # Full image
-                            if self.stats["class_stats"]:
-                                print(f"      Full image classification IoU: {self.stats['class_stats']}")
-
-                            if self.post_processing["instance_post"]:
-                                # Merge patches
-                                if self.stats["class_stats_merge_patches_post"]:
-                                    print(
-                                        f"      Merge patches classification IoU (post-processing): {self.stats['class_stats_merge_patches_post']}"
-                                    )
-                                # Full image
-                                if self.stats["class_stats_post"]:
-                                    print(
-                                        f"      Full image classification IoU (post-processing): {self.stats['class_stats_post']}"
-                                    )
+                            if self.stats["class_stats_post"]:
+                                print(
+                                    f"      Full image classification IoU (post-processing): {self.stats['class_stats_post']}"
+                                )
 
     def prepare_instance_data(self):
         """
