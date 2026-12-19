@@ -2472,7 +2472,8 @@ def filter_samples_by_properties(
                 )
                 xdata, file = load_img_data(img_path, is_3d=is_3d, data_within_zarr_path=data_within_zarr_path)
 
-                if reflect_to_complete_shape and crop_shape:
+                # Zarr/H5 data keeps its own axes order: its patches are padded once extracted (below)
+                if reflect_to_complete_shape and crop_shape and not zarr_data_information:
                     xdata = pad_to_shape(xdata, crop_shape, verbose=False)
 
                 # Load Y data
@@ -2489,7 +2490,7 @@ def filter_samples_by_properties(
                         )
                     ydata, mfile = load_img_data(mask_path, is_3d=is_3d, data_within_zarr_path=data_within_zarr_path)
 
-                    if reflect_to_complete_shape and crop_shape:
+                    if reflect_to_complete_shape and crop_shape and not zarr_data_information:
                         ydata = pad_to_shape(ydata, crop_shape, verbose=False)
 
                 else:
@@ -2543,10 +2544,11 @@ def filter_samples_by_properties(
                     slice(None),
                 )
             if zarr_data_information:
+                xaxes = x_dataset.dataset_info[sample.fid].get_input_axes() or zarr_data_information["input_img_axes"]
                 xdata_ordered_slices = order_dimensions(
                     xslices,
                     input_order="TZYXC",
-                    output_order=zarr_data_information["input_img_axes"],
+                    output_order=xaxes,
                     default_value=0,
                 )
             else:
@@ -2570,10 +2572,15 @@ def filter_samples_by_properties(
                         slice(None),
                     )
                 if zarr_data_information:
+                    assert y_dataset is not None
+                    yaxes = (
+                        y_dataset.dataset_info[y_dataset.sample_list[n].fid].get_input_axes()
+                        or zarr_data_information["input_mask_axes"]
+                    )
                     ydata_ordered_slices = order_dimensions(
                         yslices,
                         input_order="TZYXC",
-                        output_order=zarr_data_information["input_mask_axes"],
+                        output_order=yaxes,
                         default_value=0,
                     )
                 else:
@@ -2584,6 +2591,16 @@ def filter_samples_by_properties(
                 assert ydata is not None
                 mask = ydata[ydata_ordered_slices]  # type: ignore
                 assert isinstance(mask, np.ndarray)
+
+            # As the training samples are read: in ([z,] y, x, c) order and padded to the patch size
+            if zarr_data_information:
+                img = ensure_3d_shape(np.array(img), path=img_path, data_axes_order=xaxes.replace("T", ""))
+                if reflect_to_complete_shape and crop_shape:
+                    img = pad_to_shape(img, crop_shape, verbose=False)
+                if use_Y_data:
+                    mask = ensure_3d_shape(np.array(mask), path=mask_path, data_axes_order=yaxes.replace("T", ""))
+                    if reflect_to_complete_shape and crop_shape:
+                        mask = pad_to_shape(mask, crop_shape[:-1] + (mask.shape[-1],), verbose=False)
 
             assert isinstance(img, np.ndarray)
             img_max = float(xdata.max()) if isinstance(xdata, np.ndarray) else float(img.max())
