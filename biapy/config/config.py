@@ -2689,7 +2689,8 @@ class Config:
         #   * 'diameter' is the maximum Feret diameter, i.e. the largest distance between two pixel centers of the instance.
         #
         #   * 'perimeter', in 2D, approximates the contour as a line through the centers of border pixels using a 4-connectivity (marching
-        #     squares contour if the resolution is anisotropic). In 3D, it corresponds to the surface area of the marching cubes mesh.
+        #     squares contour if the resolution is anisotropic). In 3D, it corresponds to the surface area estimated with the Crofton
+        #     formula over 13 directions, as MorphoLibJ (a ball gets a sphericity close to 1).
         #
         #   * 'sphericity', in 3D, it is the ratio of the squared volume over the cube of the surface area, normalized such that the value
         #     for a ball equals one: (36 * PI)*((volume^2)/(perimeter^3)). Only measurable for 3D images (use circularity for 2D images).

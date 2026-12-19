@@ -19,6 +19,7 @@ import matplotlib.transforms as transforms
 import fill_voids
 import zarr
 import difflib
+from functools import lru_cache
 from tqdm import tqdm
 from scipy.signal import find_peaks
 from scipy.spatial import cKDTree, distance_matrix, ConvexHull
@@ -28,7 +29,7 @@ from scipy.signal import savgol_filter
 from skimage.morphology import disk, ball, remove_small_objects, dilation, erosion
 from skimage.segmentation import watershed, relabel_sequential, find_boundaries, clear_border
 from skimage.filters import rank, threshold_otsu, gaussian
-from skimage.measure import label, regionprops_table, marching_cubes, mesh_surface_area, find_contours
+from skimage.measure import label, regionprops_table, find_contours
 from skimage.measure import perimeter as skimage_perimeter
 from skimage.exposure import equalize_adapthist
 from skimage.feature import peak_local_max, blob_log
@@ -2449,6 +2450,73 @@ def detection_watershed(
     return segm
 
 
+CROFTON_DIRECTIONS_3D = np.array(
+    [
+        (0, 0, 1), (0, 1, 0), (1, 0, 0),
+        (0, 1, 1), (0, 1, -1), (1, 0, 1), (1, 0, -1), (1, 1, 0), (1, -1, 0),
+        (1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1),
+    ]
+)
+
+
+@lru_cache(maxsize=None)
+def crofton_direction_weights_3d(spacing: Tuple[float, float, float], n_points: int = 200000) -> NDArray:
+    """
+    Weight of each direction of :data:`CROFTON_DIRECTIONS_3D`: the share of the unit sphere closer to it than to the
+    others, measured in physical space (``spacing``) on a Fibonacci sphere of ``n_points``.
+
+    Parameters
+    ----------
+    spacing : tuple of 3 floats
+        Voxel size in ``(z, y, x)`` order.
+
+    n_points : int, optional
+        Points sampled on the sphere.
+
+    Returns
+    -------
+    weights : 1D Numpy array
+        One weight per direction, summing up to 1.
+    """
+    i = np.arange(n_points) + 0.5
+    phi = np.arccos(1 - 2 * i / n_points)
+    theta = math.pi * (1 + 5**0.5) * i
+    points = np.stack([np.cos(phi), np.sin(phi) * np.sin(theta), np.sin(phi) * np.cos(theta)], axis=1)
+    dirs = CROFTON_DIRECTIONS_3D * np.array(spacing, dtype=np.float64)
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    return np.bincount(np.abs(points @ dirs.T).argmax(axis=1), minlength=len(dirs)) / n_points
+
+
+def crofton_surface_area(mask: NDArray, spacing: Tuple[float, float, float] = (1.0, 1.0, 1.0)) -> float:
+    """
+    Surface area of a 3D binary mask with the Crofton formula over 13 directions, as MorphoLibJ does
+    (`Legland et al. <https://doi.org/10.1093/bioinformatics/btw413>`__): the boundary crossings of the voxel lines
+    of each direction, weighted by the solid angle of the direction.
+
+    Parameters
+    ----------
+    mask : 3D Numpy array
+        Binary mask, ``(z, y, x)``.
+
+    spacing : tuple of 3 floats, optional
+        Voxel size in ``(z, y, x)`` order.
+
+    Returns
+    -------
+    area : float
+        Surface area in physical units.
+    """
+    m = np.pad(mask.astype(bool), 1)
+    sp = np.array(spacing, dtype=np.float64)
+    area = 0.0
+    for v, w in zip(CROFTON_DIRECTIONS_3D, crofton_direction_weights_3d(tuple(float(s) for s in sp))):
+        a = tuple(slice(0, -d) if d > 0 else slice(-d, None) if d < 0 else slice(None) for d in v)
+        b = tuple(slice(d, None) if d > 0 else slice(0, d) if d < 0 else slice(None) for d in v)
+        area += w * np.count_nonzero(m[a] != m[b]) / np.linalg.norm(v * sp)
+    # Cauchy-Crofton: the mean number of crossings of the lines of a direction is half the area
+    return float(2 * np.prod(sp) * area)
+
+
 def measure_morphological_props_and_filter(
     img: NDArray,
     intensity_image: NDArray,
@@ -2549,8 +2617,8 @@ def measure_morphological_props_and_filter(
 
         perimeters : Array of floats
             In 2D, approximates the contour as a line through the centers of border pixels using a 4-connectivity
-            (marching squares contour for anisotropic resolutions). In 3D, it is the surface area of the marching
-            cubes mesh.
+            (marching squares contour for anisotropic resolutions). In 3D, it is the surface area estimated with the
+            Crofton formula over 13 directions (see :func:`crofton_surface_area`), as MorphoLibJ.
 
         comment : List of str
             List containing 'Removed' string for those instances that satisfied the removal conditions and
@@ -2604,13 +2672,12 @@ def measure_morphological_props_and_filter(
     perimeters = np.zeros(total_labels, dtype=np.float64)
     elongations = np.zeros(total_labels, dtype=np.float32)
 
-    # Padded so the contour/mesh is closed where the instance touches its bounding box
     def surface_area(region_mask):
+        if image3d:
+            return crofton_surface_area(region_mask, tuple(spacing))
         try:
+            # Padded so the contour is closed where the instance touches its bounding box
             mask = np.pad(region_mask, 1)
-            if image3d:
-                verts, faces, _, _ = marching_cubes(mask.astype(np.float32), 0.5, spacing=tuple(spacing))
-                return mesh_surface_area(verts, faces)
             if isotropic:
                 return skimage_perimeter(mask, 4) * spacing[0]
             return sum(
