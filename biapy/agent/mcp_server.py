@@ -35,7 +35,9 @@ before installing or writing other software. Every tool returns 'ok', 'errors', 
 
 Follow this order:
 1. Call inspect_image on one image to know whether it is 2D or 3D and its channels, and list_workflows to choose
-   the workflow.
+   the workflow. Then call check_data on the data folders (images, and labels if any) for that workflow: it says
+   whether BiaPy can use them and gives their statistics (image sizes, voxel size, intensities; classes, number and
+   size of the objects in the labels), to choose and adapt the configuration.
 2. Get a configuration. To train a model from scratch, call create_config: it checks the data and adapts the
    configuration to it and to this computer's GPUs. To apply a pretrained model, or fine-tune it on annotated data,
    call list_templates and get one with get_config_template, or call search_bmz_models to find one in the BioImage
@@ -47,8 +49,8 @@ Follow this order:
 5. When it ends, call inspect_results and report its metrics, warnings and limitations: a job that finished is not
    necessarily good.
 
-For a job that already exists, start with inspect_results (or job_status while it runs). Use validate_config and
-check_data only to check a configuration or a data folder alone, e.g. while preparing them.
+For a job that already exists, start with inspect_results (or job_status while it runs). Use validate_config only
+to check a configuration alone, e.g. while preparing it.
 Never run 'biapy --config ...' directly: run checks the job first and lets job_status and stop_job follow it.
 """
 
@@ -153,9 +155,12 @@ def check_data(
 ) -> dict:
     """
     Check that the data can be used, as the BiaPy wizard does: images readable, same channels, masks with the right
-    labels, each image with its target... Either of a configuration file ('config'), or of folders for a workflow
-    ('workflow', 'ndim', 'raw' and optionally 'gt'). 'percentage' of each Zarr/H5 image to check (default 100).
-    Not needed before 'plan', which already checks the data of a configuration.
+    labels, each image with its target... and give the statistics of each folder: image sizes, voxel size, data type
+    and intensities; classes, foreground and number, size and shape of the objects in the masks; points by image in
+    detection. Either of a configuration file ('config'), or of folders for a workflow ('workflow', 'ndim', 'raw' and
+    optionally 'gt'). 'percentage' of each Zarr/H5 image to check (default 100). Call it on the data folders before
+    choosing a configuration, to know the data; its statistics have the same keys as those of the predictions in
+    inspect_results, to compare them. Not needed before 'plan', which already checks the data of a configuration.
     """
     args = [config] if config else []
     args += _flag("--workflow", workflow) + _flag("--ndim", ndim) + _flag("--raw", raw) + _flag("--gt", gt)

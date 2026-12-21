@@ -270,6 +270,24 @@ def test_check_data(monkeypatch, capsys, tmp_path):
     assert folders["DATA.TRAIN.PATH"]["n_files"] == 6
     assert folders["DATA.TRAIN.PATH"]["channels"] == 1
     assert folders["DATA.TRAIN.GT_PATH"]["classes"] == 3
+    # The statistics of each folder, as the wizard measures them
+    images = folders["DATA.TRAIN.PATH"]["statistics"]
+    assert images["kind"] == "images"
+    assert images["median_shape"] == [128, 128]
+    assert images["dtype"] == ["uint8"]
+    assert 0 <= images["intensity"][0]["min"] <= images["intensity"][0]["max"] <= 255
+    masks = folders["DATA.TRAIN.GT_PATH"]["statistics"]
+    assert masks["kind"] == "semantic_masks"
+    assert masks["labels"] == [0, 1, 2]
+    assert masks["objects"]["1"] == {"count": 6, "extent_p10": [30, 30], "extent_median": [30, 30],
+                                     "extent_p90": [30, 30]}
+
+    code, out, _ = _run(
+        monkeypatch, capsys, "check-data", "--workflow", "SEMANTIC_SEG", "--ndim", "2D", "--raw", x, "--gt", y
+    )
+    assert code == 0
+    assert "uint8, shape 128x128" in out
+    assert "class 1: 6 objects of median size 30x30" in out
 
 
 def test_check_data_missing_mask(monkeypatch, capsys, tmp_path):
@@ -439,7 +457,8 @@ def test_inspect_results(monkeypatch, capsys, tmp_path):
     assert code == 0
     assert "best:      epoch 2:" in out  # counted from 1, as BiaPy shows them
     assert "Foreground IoU (merge patches)=0.6" in out
-    assert "Statistics:  foreground 0.25 of the image (min 0.25, max 0.25), shape 8x8" in out
+    summary = "foreground 0.25 of the image (min 0.25, max 0.25); class 1: 2 objects of median size 4x4, shape 8x8"
+    assert f"Statistics:  {summary}" in out
     assert "By image:    iou 0.5 to 0.7" in out
 
 
