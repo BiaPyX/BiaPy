@@ -2472,6 +2472,18 @@ def _targets_required(cfg: CN) -> bool:
     return True
 
 
+def _data_statistics(sample_info: dict) -> Optional[dict]:
+    """
+    The statistics of a data folder, for the reports of :func:`check_data` and :func:`create_config`: the fingerprint
+    the wizard builds while checking it (see :mod:`biapy.wizard.fingerprint`), without NaN and without the distance
+    from each detection point to the nearest one (too long). None if the folder could not be analyzed.
+    """
+    fingerprint = (sample_info or {}).get("fingerprint")
+    if not fingerprint:
+        return None
+    return _without_nan({k: v for k, v in fingerprint.items() if k != "nn_vectors"})
+
+
 def _check_folders(
     to_check: list, 
     workflow: str, 
@@ -2505,6 +2517,7 @@ def _check_folders(
             "n_files": found.get(key),
             "channels": found.get("DATA.PATCH_SIZE_C"),
             "classes": found.get("DATA.N_CLASSES"),
+            "statistics": _data_statistics(res["sample_info"]),
         }
         if res["error"]:
             report["errors"].append(f"{key}: {res['error_message']}")
@@ -2555,7 +2568,13 @@ def check_data(config: Union[str, dict, CN], percentage: float = 100) -> dict:
         * ``errors``: list of str, what is wrong (empty if ``ok``).
         * ``warnings``: list of str, what could not be checked.
         * ``folders``: for each variable checked (e.g. ``DATA.TRAIN.PATH``), its ``folder``, number of files
-          (``n_files``), and the ``channels`` and ``classes`` found (None when they don't apply).
+          (``n_files``), the ``channels`` and ``classes`` found (None when they don't apply) and its ``statistics``,
+          as the wizard measures them on up to 64 files (None if the folder could not be analyzed). Its ``kind``
+          says what they describe: raw images (``images``: sizes, voxel size in ``spacing``, data type and
+          ``intensity`` by channel), semantic masks (``semantic_masks``: ``labels``, voxels of each class, foreground
+          and size of the objects of each class), instance masks (``instance_masks``: instances by image, their size
+          and shape) or detection points (``detection_points``: points by image, classes). They have the same keys
+          as the ``statistics`` of the predictions in :func:`inspect_results`, so both can be compared.
         * ``upscaling``: super-resolution, the upscaling of the targets (one factor per axis), or None.
 
     Raises
@@ -3501,6 +3520,7 @@ def plan_job(
     data = {}
     for key, found in report["folders"].items():
         fp = (answers["sample_info"].get(key) or {}).get("fingerprint") or {}
+        found = {k: v for k, v in found.items() if k != "statistics"}  # given by check_data, not repeated here
         data[key] = {**found, "min_shape": fp.get("min_shape"), "max_shape": fp.get("max_shape")}
 
     training = None

@@ -175,6 +175,49 @@ def _validate_config_cli(argv):
     _finish(report, args.json, print_text)
 
 
+def _statistics_text(s):
+    """
+    One line for people with the main ``statistics`` of some data (``biapy check-data``) or of the predictions of a
+    job (``biapy inspect-results``): see :func:`biapy.check_data`.
+    """
+    if "points_per_image" in s:  # detection
+        p = s["points_per_image"]
+        text = f"{p['total']} points, by image median {p['median']:g} (max {p['max']})"
+    elif "true_classes" in s:  # predicted classes
+        true = s["true_classes"] or {}
+        text = "predicted as " + ", ".join(
+            f"class {c}: {s['classes'].get(c, 0)}" + (f" (true: {true.get(c, 0)})" if true else "")
+            for c in sorted(set(s["classes"]) | set(true), key=lambda c: (len(c), c))
+        )
+    elif "intensity" in s:  # images, by channel
+        channels = [c for c in s["intensity"] if c["mean"] is not None]
+        text = "intensity mean " + ", ".join(
+            f"{c['mean']:.4g} (min {c['min']:.4g}, max {c['max']:.4g})" for c in channels
+        ) + (" by channel" if len(channels) > 1 else "")
+        if s.get("dtype"):
+            text += f", {'/'.join(s['dtype'])}"
+        if s.get("spacing"):
+            text += f", voxel size {'x'.join(f'{v:g}' for v in s['spacing'])}"
+    elif "foreground_fraction" in s:  # semantic and instance masks
+        f = s["foreground_fraction"]
+        text = f"foreground {f['mean']:.3g} of the image (min {f['min']:.3g}, max {f['max']:.3g})"
+        if "n_instances" in s:
+            i = s["instances_per_image"]
+            text = f"{s['n_instances']} objects, by image median {i['median']:g} (max {i['max']}), " + text
+            size = ((s.get("objects") or {}).get("instances") or {}).get("extent_median")
+            if size:
+                text += f", object size median {'x'.join(f'{v:g}' for v in size)}"
+        elif s.get("objects"):  # semantic masks: the objects of each class
+            text += "; " + ", ".join(
+                f"class {c}: {o['count']} objects of median size {'x'.join(f'{v:g}' for v in o['extent_median'])}"
+                for c, o in s["objects"].items()
+            )
+    else:  # e.g. masks that could not be analyzed in detail
+        text = s.get("error") or s.get("kind", "")
+    shape = f", shape {'x'.join(str(n) for n in s['median_shape'])}" if s.get("median_shape") else ""
+    return f"{text}{shape}"
+
+
 def _check_data_cli(argv):
     """
     Check from the command line that some data can be used by BiaPy, without running anything.
@@ -237,6 +280,8 @@ def _check_data_cli(argv):
     def print_text(r):
         for key, found in r["folders"].items():
             print(f"OK: {key}: {found['n_files']} files, channels={found['channels']}, classes={found['classes']}")
+            if found.get("statistics"):
+                print(f"    {_statistics_text(found['statistics'])}")
         if r["upscaling"]:
             print(f"OK: upscaling {tuple(r['upscaling'])}")
 
@@ -664,30 +709,8 @@ def _inspect_results_cli(argv):
         for name, folder in r["predictions"].items():
             files = "images" if name == "predictions.csv" else "files"  # one row by image
             print(f"Output:      {name}: {folder['n_files']} {files} in {folder['path']}")
-        s = r["statistics"]
-        if s:
-            if "points_per_image" in s:  # detection
-                p = s["points_per_image"]
-                text = f"{p['total']} points, by image median {p['median']:g} (max {p['max']})"
-            elif "true_classes" in s:  # classification
-                true = s["true_classes"] or {}
-                text = "predicted as " + ", ".join(
-                    f"class {c}: {s['classes'].get(c, 0)}" + (f" (true: {true.get(c, 0)})" if true else "")
-                    for c in sorted(set(s["classes"]) | set(true), key=lambda c: (len(c), c))
-                )
-            elif "intensity" in s:  # predicted images, by channel
-                channels = [c for c in s["intensity"] if c["mean"] is not None]
-                text = "intensity mean " + ", ".join(
-                    f"{c['mean']:.4g} (min {c['min']:.4g}, max {c['max']:.4g})" for c in channels
-                ) + (" by channel" if len(channels) > 1 else "")
-            else:  # semantic and instance segmentation
-                f = s["foreground_fraction"]
-                text = f"foreground {f['mean']:.3g} of the image (min {f['min']:.3g}, max {f['max']:.3g})"
-                if "n_instances" in s:
-                    i = s["instances_per_image"]
-                    text = f"{s['n_instances']} objects, by image median {i['median']:g} (max {i['max']}), " + text
-            shape = f", shape {'x'.join(str(n) for n in s['median_shape'])}" if s.get("median_shape") else ""
-            print(f"Statistics:  {text}{shape}")
+        if r["statistics"]:
+            print(f"Statistics:  {_statistics_text(r['statistics'])}")
 
     _finish(report, args.json, print_text)
 
