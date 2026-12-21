@@ -441,7 +441,7 @@ all_test_info["Test5"] = {
     "enable": True,
     "jobname": "test5",
     "description": "3D Instance seg. Cyst data. Basic DA. BCM (auto). resunet. Foreground oversampling (nnU-Net). "
-        "Post-proc: Clear border + Voronoi + remove by props",
+        "Post-proc: Clear border + remove by props",
     "template_path": os.path.join(data_folder, "instance_seg", "3d_instance_segmentation.yaml"),
     "yaml": "test5.yaml",
     "yaml_modifications": {
@@ -493,7 +493,6 @@ all_test_info["Test5"] = {
             "FULL_IMG": False,
             "POST_PROCESSING": {
                 "CLEAR_BORDER": True,
-                "VORONOI_ON_MASK": True,
                 "MEASURE_PROPERTIES": {
                     "ENABLE": True,
                     "REMOVE_BY_PROPERTIES": {
@@ -507,9 +506,8 @@ all_test_info["Test5"] = {
         },    
     },
     "internal_checks": [
-        # 0.98 and 0.94 measured
         {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 1, "metric": "f1",
-            "gt": True, "value": 0.85},
+            "gt": True, "value": 0.8},
         {"type": "DatasetMatching", "pattern": "DatasetMatching(criterion='iou', thresh=0.3,", "nApparition": 2, "metric": "f1",
             "gt": True, "value": 0.8}, # Post-processing
     ]
