@@ -274,16 +274,28 @@ def _run_cli(command: List[str]) -> bool:
         return False
 
 
+SKILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill")
+
+
+def _copy_skill(skills_dir: str) -> str:
+    """Copy the biapy skill (its SKILL.md) to an agent's skills folder, as '<skills_dir>/biapy', and say where."""
+    dest = os.path.join(skills_dir, "biapy")
+    shutil.copytree(SKILL_DIR, dest, dirs_exist_ok=True)
+    return f"The biapy skill was copied to {dest}."
+
+
 def _setup_claude(command: List[str], folder: str) -> str:
     """
-    Add the server to Claude Code: for the user with the 'claude' command if it is installed, or else in the
-    '.mcp.json' of ``folder`` (Claude Code, also its VS Code extension, uses it when that folder is opened).
+    Add the server and the biapy skill to Claude Code: for the user with the 'claude' command if it is installed
+    (the skill to ~/.claude/skills), or else in the '.mcp.json' of ``folder`` and the skill to its '.claude/skills'
+    (Claude Code, also its VS Code extension, uses them when that folder is opened).
     """
     claude = shutil.which("claude")
     if claude:
         _run_cli([claude, "mcp", "remove", "--scope", "user", "biapy"])  # if it was added before
         if _run_cli([claude, "mcp", "add", "--scope", "user", "biapy", "--", *command]):
-            return "Added to Claude Code for your user ('claude mcp add --scope user biapy ...')."
+            skill = _copy_skill(os.path.join(os.path.expanduser("~"), ".claude", "skills"))
+            return f"Added to Claude Code for your user ('claude mcp add --scope user biapy ...'). {skill}"
     path = os.path.join(os.path.abspath(folder), ".mcp.json")
     config = {}
     if os.path.isfile(path):
@@ -293,7 +305,11 @@ def _setup_claude(command: List[str], folder: str) -> str:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
         f.write("\n")
-    return f"Written to {path}: Claude Code uses it when {os.path.dirname(path)} is opened (it asks to approve it)."
+    skill = _copy_skill(os.path.join(os.path.abspath(folder), ".claude", "skills"))
+    return (
+        f"Written to {path}: Claude Code uses it when {os.path.dirname(path)} is opened (it asks to approve it). "
+        f"{skill}"
+    )
 
 
 def _codex_toml(command: List[str]) -> str:
@@ -302,29 +318,33 @@ def _codex_toml(command: List[str]) -> str:
 
 
 def _setup_codex(command: List[str]) -> str:
-    """Add the server to Codex: with the 'codex' command if it is installed, or else in ~/.codex/config.toml."""
+    """
+    Add the server to Codex, with the 'codex' command if it is installed or else in ~/.codex/config.toml, and the
+    biapy skill to ~/.codex/skills.
+    """
+    skill = _copy_skill(os.path.join(os.path.expanduser("~"), ".codex", "skills"))
     codex = shutil.which("codex")
     if codex:
         _run_cli([codex, "mcp", "remove", "biapy"])  # if it was added before
         if _run_cli([codex, "mcp", "add", "biapy", "--", *command]):
-            return "Added to Codex ('codex mcp add biapy ...')."
+            return f"Added to Codex ('codex mcp add biapy ...'). {skill}"
     path = os.path.join(os.path.expanduser("~"), ".codex", "config.toml")
     text = ""
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as f:
             text = f.read()
     if "[mcp_servers.biapy]" in text:
-        return f"{path} already has a [mcp_servers.biapy] section: check that it is\n{_codex_toml(command)}"
+        return f"{path} already has a [mcp_servers.biapy] section: check that it is\n{_codex_toml(command)}{skill}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(("\n" if text and not text.endswith("\n\n") else "") + _codex_toml(command))
-    return f"Added to {path}."
+    return f"Added to {path}. {skill}"
 
 
 def setup(agent: str, folder: str = ".") -> str:
     """
-    Add this server to an agent: "claude" (Claude Code), "codex", or "print" (the configuration to add it to any
-    other agent, e.g. Claude Desktop or Cursor). Returns what was done.
+    Add this server and the biapy skill to an agent: "claude" (Claude Code), "codex", or "print" (the configuration
+    to add them to any other agent, e.g. Claude Desktop or Cursor). Returns what was done.
     """
     command = server_command()
     if agent == "claude":
@@ -334,7 +354,9 @@ def setup(agent: str, folder: str = ".") -> str:
     mcp_json = json.dumps({"mcpServers": {"biapy": {"command": command[0], "args": command[1:]}}}, indent=2)
     return (
         "Claude Desktop (claude_desktop_config.json), Cursor (.cursor/mcp.json) and most agents:\n"
-        f"{mcp_json}\n\nCodex (~/.codex/config.toml):\n{_codex_toml(command)}"
+        f"{mcp_json}\n\nCodex (~/.codex/config.toml):\n{_codex_toml(command)}\n"
+        f"The biapy skill: copy the folder {SKILL_DIR} to the agent's skills folder as 'biapy' "
+        "(e.g. ~/.claude/skills/biapy)."
     )
 
 
@@ -347,7 +369,8 @@ def serve(argv=None):
     parser.add_argument(
         "--setup",
         choices=["claude", "codex", "print"],
-        help="Add the server to an agent instead of running it: Claude Code, Codex, or print its configuration",
+        help="Add the server and the biapy skill to an agent instead of running it: Claude Code, Codex, or print "
+        "their configuration",
     )
     parser.add_argument(
         "--folder",

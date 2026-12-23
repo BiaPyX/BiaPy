@@ -111,10 +111,11 @@ def test_setup_print(capsys):
     out = capsys.readouterr().out
     assert json.dumps(command[0]) in out
     assert "[mcp_servers.biapy]" in out
+    assert "skill" in out
 
 
 def test_setup_without_agent_commands(monkeypatch, tmp_path):
-    """Without the 'claude' and 'codex' commands, their configuration files are written."""
+    """Without the 'claude' and 'codex' commands, their configuration files are written, and the skill copied."""
     _server()
     from biapy.agent import mcp_server
 
@@ -128,9 +129,11 @@ def test_setup_without_agent_commands(monkeypatch, tmp_path):
     config = json.loads((tmp_path / ".mcp.json").read_text())
     assert config["mcpServers"]["biapy"] == {"command": "/env/bin/biapy", "args": ["mcp"]}
     assert "other" in config["mcpServers"]  # what was there is kept
+    assert (tmp_path / ".claude" / "skills" / "biapy" / "SKILL.md").is_file()  # the skill, in the folder
 
     mcp_server.setup("codex")
     toml = (tmp_path / ".codex" / "config.toml").read_text()
     assert '[mcp_servers.biapy]\ncommand = "/env/bin/biapy"\nargs = ["mcp"]' in toml
     assert "already has" in mcp_server.setup("codex")  # not added twice
+    assert (tmp_path / ".codex" / "skills" / "biapy" / "SKILL.md").is_file()
 

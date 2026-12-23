@@ -40,7 +40,7 @@ Check a config without running it: `biapy validate-config my_config.yaml [--no-d
 | `biapy/config/` | `config.py`: every config option with its default value |
 | `biapy/data/` | Data loading, normalization, pre/post-processing and data generators |
 | `biapy/models/` | One file per architecture; `__init__.py` has `build_model()` and BioImage Model Zoo loading |
-| `biapy/agent/` | MCP server for AI agents (`biapy mcp`, needs `pip install "biapy[mcp]"`; `biapy mcp --setup claude|codex|print` adds it to an agent): each tool runs a subcommand with `run_subcommand()` and returns its `--json` report. Add no logic here: put it in the subcommand |
+| `biapy/agent/` | MCP server for AI agents (`biapy mcp`, needs `pip install "biapy[mcp]"`; `biapy mcp --setup claude|codex|print` adds it, and the skill below, to an agent): each tool runs a subcommand with `run_subcommand()` and returns its `--json` report. Add no logic here: put it in the subcommand. `skill/SKILL.md` is the biapy skill (how to choose and configure a workflow, rules, reporting): `biapy mcp --setup claude|codex` copies it to the agent's skills folder as `biapy`, and `--setup print` says where it is. Change it when what an agent needs to know about BiaPy changes |
 | `biapy/wizard/` | Logic of the configuration wizard shared by the front-ends (BiaPy-GUI, Fiji plugin): data checks, nnU-Net-like planning and config building. Must import without loading PyTorch |
 | `biapy/citations/` | `references.yaml`: works to cite and the config rules that decide when each applies (written as `CITATIONS.md`/`citations.bib` at the end of `run_job()` and used in BMZ exports) |
 | `biapy/utils/` | Helpers, callbacks and standalone scripts |

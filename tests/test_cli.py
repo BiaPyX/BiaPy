@@ -16,11 +16,13 @@ The subcommands run in this process (``biapy.main`` with ``sys.argv``), so BiaPy
 import json
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import psutil
 import pytest
 import tifffile
+import yaml
 
 from biapy import main
 from biapy._biapy import TEMPLATE_NAMES, VALID_WORKFLOWS, validate_config
@@ -997,3 +999,12 @@ def test_stop_job_not_run_with_run(monkeypatch, capsys, tmp_path):
     code, report = _run_json(monkeypatch, capsys, "stop-job", _job(tmp_path))
     assert code == 1
     assert report["data"]["was_running"] is None
+
+
+def test_skill_file():
+    import biapy
+
+    text = (Path(biapy.__file__).parent / "agent" / "skill" / "SKILL.md").read_text()
+    front = yaml.safe_load(text.split("---")[1])
+    assert front["name"] == "biapy"
+    assert front["description"]
