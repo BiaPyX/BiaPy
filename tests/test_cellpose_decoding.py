@@ -162,7 +162,7 @@ def test_environment_file(tmp_path):
     env = yaml.safe_load(open(bmz_utils.create_environment_file_for_model(str(tmp_path), timm=False, cellpose=True)))
     assert env["dependencies"][-1]["pip"] == ["cellpose==4.2.1.1"]
     env = yaml.safe_load(open(bmz_utils.create_environment_file_for_model(str(tmp_path))))
-    assert env["dependencies"][-1]["pip"] == ["timm==1.0.14"]
+    assert env["dependencies"][-1]["pip"] == ["timm==1.0.32"]
 
 
 def test_trained_model_test_output_with_cellpose_postprocessing(tmp_path, monkeypatch):

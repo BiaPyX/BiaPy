@@ -35,7 +35,12 @@ def __getattr__(name):
     if name in _LAZY:
         import importlib
 
-        value = getattr(importlib.import_module(_LAZY[name], __name__), name)
+        try:
+            module = importlib.import_module(_LAZY[name], __name__)
+        except AttributeError as e:
+            # "from biapy import X" would report "cannot import name X", hiding the error of a dependency
+            raise ImportError(f"importing biapy.{name} failed: {type(e).__name__}: {e}") from e
+        value = getattr(module, name)
         globals()[name] = value  # later accesses don't go through __getattr__
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -38,7 +38,7 @@ dependencies = [
     "imagecodecs>=2024.1.1",
     "pooch>=1.8.1",
     "xarray==2025.1.*",
-    "timm==1.0.14",
+    "timm==1.0.32",
     "pytorch-msssim",
     "torchmetrics[image]==1.4.*",
     "safetensors",

@@ -214,7 +214,8 @@ class VisionTransformer(timm.models.vision_transformer.VisionTransformer):
         return outcome
 
     def forward(self, x):
-        outs = super(VisionTransformer, self).forward(x)
+        # Newer timm passes attention-mask arguments from forward() that this forward_features does not take
+        outs = self.forward_head(self.forward_features(x))
         # Apply activations to the output heads if explicit_activations is True
         if self.explicit_activations:
             outs = self.class_head_activations[0](outs)

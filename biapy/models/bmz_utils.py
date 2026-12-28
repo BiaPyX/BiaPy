@@ -154,7 +154,7 @@ def create_environment_file_for_model(building_dir, timm: bool = True, cellpose:
     env_file : str
         Path to the environment.yaml file created.
     """
-    pip = (["timm==1.0.14"] if timm else []) + ([CELLPOSE_PIP_REQUIREMENT] if cellpose else [])
+    pip = (["timm==1.0.32"] if timm else []) + ([CELLPOSE_PIP_REQUIREMENT] if cellpose else [])
     env = dict(
         name="biapy",
         dependencies=[
