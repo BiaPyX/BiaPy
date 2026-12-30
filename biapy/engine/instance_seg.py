@@ -2411,7 +2411,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                                 resolution=gt_info["resolution"],
                                 channel_to_look_into=1, # post channel
                                 data_axes_order=self.chunked_output_axes(fpath),
-                                ndim=self.dims,
                                 return_drops=True,
                             )
 
@@ -2422,7 +2421,6 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
                                 points_available[key]["points"],
                                 pradius,
                                 gt_info["resolution"],
-                                ndim=self.dims,
                                 return_drops=True,
                             )
                         points_available[key]["df"].drop(points_available[key]["df"].index[pre_dropped_pos], inplace=True)  # type: ignore

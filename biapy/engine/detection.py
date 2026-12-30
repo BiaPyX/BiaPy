@@ -419,7 +419,6 @@ class Detection_Workflow(Base_Workflow):
                 pred_points,
                 self.cfg.TEST.POST_PROCESSING.REMOVE_CLOSE_POINTS_RADIUS,
                 self.resolution,
-                ndim=self.dims,
             )
             assert isinstance(pred_points, list)
 
@@ -1036,7 +1035,6 @@ class Detection_Workflow(Base_Workflow):
                     pred_coordinates,
                     self.cfg.TEST.POST_PROCESSING.REMOVE_CLOSE_POINTS_RADIUS,
                     self.resolution,
-                    ndim=self.dims,
                     return_drops=True,
                 )
                 # Remove points from dataframe

@@ -1863,7 +1863,6 @@ def remove_close_points_by_mask(
     resolution: List[int|float], 
     channel_to_look_into: int = 1,
     classes: Optional[List[int]]=None, 
-    ndim: int=3, 
     return_drops: bool=False,
     data_axes_order: str = "ZYXC",
 ) -> List[List[int | float]] | Tuple[List[List[int | float]], List[int]] | Tuple[List[List[int | float]], List[int], List[bool]]:
@@ -1880,9 +1879,6 @@ def remove_close_points_by_mask(
 
     resolution : Tuple of int/float
         Resolution of the data, in ``(z,y,x)`` to calibrate coordinates. E.g. ``[30,8,8]``.
-
-    ndim : int, optional
-        Number of dimension of the data.
 
     return_drops : bool, optional
         Whether to return or not a list containing the positions of the points removed.
@@ -1916,18 +1912,10 @@ def remove_close_points_by_mask(
     print("Removing close points . . .")
     print("Initial number of points: " + str(len(points)))
 
-    point_list = points.copy()
+    # Resolution adjust. Done in a new float array: 'points' may be of integer type, and it is still needed in pixels
+    point_list = np.array(points, dtype=np.float64) * np.array(resolution)
 
-    # Resolution adjust
-    for i in range(len(point_list)):
-        point_list[i][0] = point_list[i][0] * resolution[0]
-        point_list[i][1] = point_list[i][1] * resolution[1]
-        if ndim == 3:
-            point_list[i][2] = point_list[i][2] * resolution[2]
-
-    mynumbers = [tuple(point) for point in point_list]
-
-    tree = cKDTree(mynumbers)  # build k-dimensional tree
+    tree = cKDTree(point_list)  # build k-dimensional tree
     pairs = tree.query_pairs(radius)  # find all pairs closer than radius
 
     neighbors = {}  # create dictionary of neighbors
@@ -2021,7 +2009,6 @@ def remove_close_points(
     radius: float, 
     resolution: List[int|float], 
     classes: Optional[List[int]]=None, 
-    ndim: int=3, 
     return_drops: bool=False,
 ) -> List[List[int | float]] | Tuple[List[List[int | float]], List[int]] | Tuple[List[List[int | float]], List[int], List[bool]]:
     """
@@ -2037,9 +2024,6 @@ def remove_close_points(
 
     resolution : Tuple of int/float
         Resolution of the data, in ``(z,y,x)`` to calibrate coordinates. E.g. ``[30,8,8]``.
-
-    ndim : int, optional
-        Number of dimension of the data.
 
     return_drops : bool, optional
         Whether to return or not a list containing the positions of the points removed.
@@ -2067,21 +2051,10 @@ def remove_close_points(
     print("Removing close points . . .")
     print("Initial number of points: " + str(len(points)))
 
-    point_list = points.copy()
+    # Resolution adjust. Done in a new float array: 'points' may be of integer type, and it is still needed in pixels
+    point_list = np.array(points, dtype=np.float64) * np.array(resolution)
 
-    # Resolution adjust
-    for i in range(len(point_list)):
-        point_list[i][0] = point_list[i][0] * resolution[0]
-        point_list[i][1] = point_list[i][1] * resolution[1]
-        if ndim == 3:
-            point_list[i][2] = point_list[i][2] * resolution[2]
-
-    mynumbers = [tuple(point) for point in point_list]
-
-    if len(mynumbers) == 0:
-        return []
-
-    tree = cKDTree(mynumbers)  # build k-dimensional tree
+    tree = cKDTree(point_list)  # build k-dimensional tree
 
     pairs = tree.query_pairs(radius)  # find all pairs closer than radius
 
