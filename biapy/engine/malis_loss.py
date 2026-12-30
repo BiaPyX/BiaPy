@@ -1,6 +1,5 @@
 """
-Malis-weighted affinity loss, for PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR's
-``LOSS.TYPE == "MEMBRANE_REPAIR_AFFINITY"``.
+Malis-weighted affinity loss, ``"MALIS"`` in INSTANCE_SEG's ``LOSS.TYPE`` with ``DATA_CHANNELS ['A']``.
 
 Ref: Turaga et al., "Maximin Affinity Learning of Image Segmentation"
 (https://arxiv.org/abs/0911.5372).
@@ -22,8 +21,7 @@ channels via connected components (the generator drops the raw instance-label ch
 reaches the model). Requires at least one unit-offset channel in
 ``DATA_CHANNELS_EXTRA_OPTS["A"]``, and ``widen_borders: 0`` for the ``"A"`` channel
 (``labels_into_channels``'s default is 1) -- otherwise the reconstruction fragments into many more
-components than the true instance count. ``Membrane_Repair_Workflow`` validates this when MALIS is
-enabled (``LOSS.WEIGHTS[1] > 0``).
+components than the true instance count.
 
 The MST passes are numba-jitted (``nogil=True``); the batch loop dispatches samples to a
 ``ThreadPoolExecutor`` so they run concurrently.
@@ -38,6 +36,8 @@ from numba import njit
 from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+
+from biapy.data.pre_processing import affinity_offsets_from_opts, load_resolution_stats
 
 
 @njit(cache=True, nogil=True)
@@ -302,6 +302,29 @@ class MalisLoss(nn.Module):
         self.offsets = list(offsets)
         self.eps = eps
         self.ignore_index = ignore_index
+
+    @classmethod
+    def from_cfg(cls, cfg, ndim: int, ignore_index: Optional[int] = None) -> "MalisLoss":
+        """
+        Build the loss from the 'A' channel options. ``'units': 'physical_nm'`` offsets are turned into voxels
+        with the single training resolution: ``DATA.TRAIN.RESOLUTION`` or, if unset, the train/val ``resolution.json``.
+        """
+        a_opts = dict(cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_EXTRA_OPTS[0]).get("A", {})
+        resolution = None
+        if a_opts.get("units", "voxel") == "physical_nm":
+            if cfg.DATA.TRAIN.RESOLUTION[0] != -1:
+                found = {tuple(cfg.DATA.TRAIN.RESOLUTION)}
+            else:
+                paths = [cfg.DATA.TRAIN.PATH] + ([] if cfg.DATA.VAL.FROM_TRAIN else [cfg.DATA.VAL.PATH])
+                found = {r for path in paths for r in load_resolution_stats(path).values()}
+            if len(found) != 1:
+                raise ValueError(
+                    "MALIS with 'units': 'physical_nm' affinities needs a single training resolution (set "
+                    f"'DATA.TRAIN.RESOLUTION' or a resolution.json next to the data), found: {sorted(found)}. "
+                    "Use voxel units for data with mixed resolutions."
+                )
+            resolution = found.pop()
+        return cls(affinity_offsets_from_opts(a_opts, ndim=ndim, resolution=resolution), ignore_index=ignore_index)
 
     def _compute_sample_weights(
         self,

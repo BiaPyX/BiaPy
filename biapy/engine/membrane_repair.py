@@ -5,10 +5,10 @@ Membrane repair (PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR): instance segmentation fr
 post-processing) whose model input is ``DERIVED_CHANNELS``, computed from the on-disk ``SOURCE_CHANNELS`` after the
 membrane corruption augmentors (``Membrane2D/3DRepairDataGenerator``) or, at test time, in ``process_test_sample``.
 ``DATA.PATCH_SIZE`` keeps ``len(SOURCE_CHANNELS)``; the derived width is only shown to the model builder and the
-test-time patching. On top of INSTANCE_SEG it adds the affinity losses for DATA_CHANNELS ['A'] (``LOSS.TYPE``
-'BCE'/'MALIS'/'CLDICE'/'SVOX') and the SKOOTS target (``LOSS.TYPE`` ['SKOOTS'], ``INSTANCE_CREATION_PROCESS`` 'skoots').
+test-time patching. On top of INSTANCE_SEG it adds the SKOOTS target (``LOSS.TYPE`` ['SKOOTS'],
+``INSTANCE_CREATION_PROCESS`` 'skoots').
 """
-from typing import Optional, Tuple
+from typing import Optional
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,21 +16,15 @@ from numpy.typing import NDArray
 from biapy.data.data_manipulation import check_binary_masks
 from biapy.data.membrane_channels import derive_membrane_input_channels
 from biapy.data.post_processing.skoots import skoots_instances
-from biapy.data.pre_processing import affinity_offsets_from_opts, hvz_skeleton_scale, load_resolution_stats
-from biapy.engine.base_workflow import Base_Workflow
+from biapy.data.pre_processing import hvz_skeleton_scale
 from biapy.engine.instance_seg import Instance_Segmentation_Workflow as _Instance_Segmentation_Workflow
-from biapy.engine.malis_loss import MalisLoss
 from biapy.engine.metrics import (
-    CLDiceComponentPenaltyLoss,
     SkootsLoss,
     SkootsMetrics,
-    WeightedBCEAffinityLoss,
     WeightedCompositeLoss,
     loss_encapsulation,
-    multiple_metrics,
     skoots_offset_axes,
 )
-from biapy.engine.supervoxel_loss import SupervoxelLoss
 
 
 class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
@@ -98,62 +92,10 @@ class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
             ]
 
     def define_metrics(self):
-        """
-        The SKOOTS loss for ['SKOOTS'], the affinity composite of 'BCE'/'MALIS'/'CLDICE'/'SVOX' weighted by
-        ``LOSS.WEIGHTS`` for DATA_CHANNELS ['A'] (a term with weight 0 is not built, so MALIS's and the supervoxel
-        loss's CPU cost is avoided when ablated off), else INSTANCE_SEG's.
-        """
-        names = [str(n).upper() for n in self.cfg.LOSS.TYPE]
-        inst = self.cfg.PROBLEM.INSTANCE_SEG
-        if names == ["SKOOTS"]:
+        """The SKOOTS loss and metrics for ['SKOOTS'], else INSTANCE_SEG's."""
+        if [str(n).upper() for n in self.cfg.LOSS.TYPE] == ["SKOOTS"]:
             return self._define_skoots_metrics()
-        if not names or [ch for ch in inst.DATA_CHANNELS if ch != "I"] != ["A"]:
-            return super().define_metrics()
-
-        by_name = dict(zip(names, list(self.cfg.LOSS.WEIGHTS)))
-        ignore_index = self.cfg.LOSS.IGNORE_INDEX if self.cfg.LOSS.IGNORE_INDEX != -1 else None
-        weighted_sub_losses = []
-        if by_name.get("BCE", 0.0) > 0:
-            bce_loss = WeightedBCEAffinityLoss(
-                class_rebalance_within_channels=inst.CLASS_REBALANCE_WITHIN_CHANNELS, ignore_index=ignore_index
-            ).to(self.device)
-            weighted_sub_losses.append((by_name["BCE"], bce_loss))
-        if by_name.get("MALIS", 0.0) > 0:
-            a_opts = dict(inst.DATA_CHANNELS_EXTRA_OPTS[0]).get("A", {})
-            resolution = self._malis_resolution() if a_opts.get("units", "voxel") == "physical_nm" else None
-            offsets = affinity_offsets_from_opts(a_opts, ndim=self.dims, resolution=resolution)
-            weighted_sub_losses.append((by_name["MALIS"], MalisLoss(offsets=offsets, ignore_index=ignore_index)))
-        if by_name.get("CLDICE", 0.0) > 0:
-            weighted_sub_losses.append(
-                (
-                    by_name["CLDICE"],
-                    CLDiceComponentPenaltyLoss(
-                        ignore_index=ignore_index, kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE
-                    ).to(self.device),
-                )
-            )
-        if by_name.get("SVOX", 0.0) > 0:
-            weighted_sub_losses.append((by_name["SVOX"], SupervoxelLoss(ignore_index=ignore_index).to(self.device)))
-        self.loss = loss_encapsulation(WeightedCompositeLoss(weighted_sub_losses).to(self.device))
-
-        # Single IoU over all the affinity channels
-        self.train_metric_names = ["IoU (A channels)"]
-        self.train_metric_best = ["max"]
-        self.test_metric_names = ["IoU (A channels)"]
-        self.train_metrics, self.test_metrics = [
-            [
-                multiple_metrics(
-                    num_classes=self.cfg.DATA.N_CLASSES,
-                    metric_names=["IoU (A channels)"],
-                    device=device,
-                    out_channels=["A"],
-                    model_source=self.cfg.MODEL.SOURCE,
-                    ignore_index=self.cfg.LOSS.IGNORE_INDEX,
-                    ndim=self.dims,
-                )
-            ]
-            for device in (self.device, self.test_device)
-        ]
+        return super().define_metrics()
 
     def _define_skoots_metrics(self):
         """SKOOTS loss and metrics."""
@@ -186,32 +128,6 @@ class Membrane_Repair_Workflow(_Instance_Segmentation_Workflow):
         self.train_metric_best = list(self.train_metrics[0].best)
         self.test_metrics = [SkootsMetrics(channels, ndim=self.dims, scale=scale)]
         self.test_metric_names = list(self.test_metrics[0].names)
-
-    def loss_description(self) -> str:
-        """The affinity ``LOSS.TYPE`` terms for DATA_CHANNELS ['A'], else INSTANCE_SEG's."""
-        if self.cfg.LOSS.TYPE and [ch for ch in self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if ch != "I"] == ["A"]:
-            return Base_Workflow.loss_description(self)
-        return super().loss_description()
-
-    def _malis_resolution(self) -> Tuple[float, ...]:
-        """
-        Single (z, y, x) training resolution used to turn nm affinity offsets into MALIS voxel offsets: from
-        ``DATA.TRAIN.RESOLUTION`` or, if unset, the ``resolution.json`` of the train/val data.
-        """
-        cfg = self.cfg
-        if cfg.DATA.TRAIN.RESOLUTION[0] != -1:
-            return tuple(cfg.DATA.TRAIN.RESOLUTION)
-        paths = [cfg.DATA.TRAIN.PATH] + ([] if cfg.DATA.VAL.FROM_TRAIN else [cfg.DATA.VAL.PATH])
-        found = set()
-        for path in paths:
-            found.update(load_resolution_stats(path).values())
-        if len(found) != 1:
-            raise ValueError(
-                "MALIS with 'units': 'physical_nm' affinities needs a single training resolution (set "
-                f"'DATA.TRAIN.RESOLUTION' or a resolution.json next to the data), found: {sorted(found)}. "
-                "Use voxel units for data with mixed resolutions."
-            )
-        return found.pop()
 
     def _derive_input(self, x: NDArray) -> NDArray:
         """``SOURCE_CHANNELS`` -> ``DERIVED_CHANNELS`` of one channel-last sample."""

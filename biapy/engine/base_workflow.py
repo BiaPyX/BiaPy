@@ -1472,10 +1472,9 @@ class Base_Workflow(Model2DOn3DMixin, metaclass=ABCMeta):
             elif self.args.distributed:
                 self.train_generator.sampler.set_epoch(epoch)  # type: ignore
             # Epoch-dependent losses
-            if isinstance(self.loss, torch.nn.Module):
-                for module in self.loss.modules():
-                    if hasattr(module, "set_epoch"):
-                        module.set_epoch(epoch)
+            for module in self.loss.modules() if isinstance(self.loss, torch.nn.Module) else [self.loss]:
+                if hasattr(module, "set_epoch"):
+                    module.set_epoch(epoch)
             if self.log_writer:
                 self.log_writer.set_step(epoch * self.num_training_steps_per_epoch)
 

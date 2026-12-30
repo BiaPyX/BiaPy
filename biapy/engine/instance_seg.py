@@ -58,6 +58,8 @@ from biapy.engine.metrics import (
     SpatialEmbLoss,
     CLDiceComponentPenaltyLoss,
 )
+from biapy.engine.malis_loss import MalisLoss
+from biapy.engine.supervoxel_loss import SupervoxelLoss
 from biapy.data.ome_zarr import open_array, resolve_axes, ngff_axes_order
 from biapy.engine.base_workflow import Base_Workflow
 from biapy.utils.util import PhaseProgress
@@ -538,16 +540,24 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             )
         else:
             loss_weights = dict(zip([str(n).upper() for n in self.cfg.LOSS.TYPE], self.cfg.LOSS.WEIGHTS))
+            ignore_index = None if self.cfg.LOSS.IGNORE_INDEX == -1 else self.cfg.LOSS.IGNORE_INDEX
             extra_losses = []
             if loss_weights.get("CLDICE", 0.0) > 0:
                 channels = [c for c in self.cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS if c not in ("We", "I")]
                 cldice = CLDiceComponentPenaltyLoss(
-                    component_weight=0.0,
-                    ignore_index=None if self.cfg.LOSS.IGNORE_INDEX == -1 else self.cfg.LOSS.IGNORE_INDEX,
+                    component_weight=self.cfg.LOSS.CLDICE.COMPONENT_WEIGHT,
+                    ignore_index=ignore_index,
                     kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE,
-                    channels=[channels.index(c) for c in self.cfg.LOSS.CLDICE.CHANNELS],
+                    start_epoch=int(self.cfg.LOSS.CLDICE.START_FRACTION * self.cfg.TRAIN.EPOCHS),
+                    # 'A': membrane map from all the affinities
+                    channels=None if channels == ["A"] else [channels.index(c) for c in self.cfg.LOSS.CLDICE.CHANNELS],
                 )
                 extra_losses.append((loss_weights["CLDICE"], cldice))
+            if loss_weights.get("MALIS", 0.0) > 0:
+                malis = MalisLoss.from_cfg(self.cfg, ndim=self.dims, ignore_index=ignore_index)
+                extra_losses.append((loss_weights["MALIS"], malis))
+            if loss_weights.get("SVOX", 0.0) > 0:
+                extra_losses.append((loss_weights["SVOX"], SupervoxelLoss(ignore_index=ignore_index).to(self.device)))
             instance_loss = instance_segmentation_loss(
                 weight=loss_weights.get("CE", 1.0),
                 extra_losses=extra_losses,
@@ -587,10 +597,10 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
             return super().loss_description()
         desc = " + ".join("{} ({})".format(str(l).upper(), c) for c, l in zip(channels, losses))
         loss_weights = dict(zip([str(n).upper() for n in self.cfg.LOSS.TYPE], self.cfg.LOSS.WEIGHTS))
-        if loss_weights.get("CLDICE", 0.0) > 0:
-            desc = "{} x ({}) + {} x clDice ({})".format(
-                loss_weights.get("CE", 1.0), desc, loss_weights["CLDICE"], ", ".join(self.cfg.LOSS.CLDICE.CHANNELS)
-            )
+        extra = {"CLDICE": "clDice ({})".format(", ".join(self.cfg.LOSS.CLDICE.CHANNELS)), "MALIS": "MALIS", "SVOX": "supervoxel"}
+        terms = ["{} x {}".format(loss_weights[k], v) for k, v in extra.items() if loss_weights.get(k, 0.0) > 0]
+        if terms:
+            desc = " + ".join(["{} x ({})".format(loss_weights.get("CE", 1.0), desc)] + terms)
         return desc + (" + contrastive" if self.cfg.LOSS.CONTRAST.ENABLE else "")
 
     def metric_calculation(

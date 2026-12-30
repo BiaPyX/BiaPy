@@ -1832,6 +1832,12 @@ class instance_segmentation_loss:
             return (y_true[:, db_offset : db_offset + 1] > 0).float()
         return None
 
+    def set_epoch(self, epoch: int):
+        """Pass the current epoch to the extra losses that use it."""
+        for _, fn in self.extra_losses:
+            if hasattr(fn, "set_epoch"):
+                fn.set_epoch(epoch)
+
     def __call__(self, y_pred, y_true):
         """
         Calculate instance segmentation loss.
@@ -1928,11 +1934,11 @@ class instance_segmentation_loss:
             # map, so weight_binary_ratio is not applicable there.
             weight = None
             if self.losses_to_use[i] == "bce" and channel in ["B","F","P","C","T","A","M","F_pre","F_post"]:
+                valid = (y_true_slice != self.ignore_index) if self.ignore_values else None
                 if self.class_rebalance_within_channels:
-                    weight = weight_binary_ratio(y_true_slice).float()
-                if self.ignore_values:
-                    ignore_mask = (y_true_slice != self.ignore_index).float()
-                    weight = ignore_mask if weight is None else weight * ignore_mask
+                    weight = weight_binary_ratio(y_true_slice, valid).float()
+                if valid is not None:
+                    weight = valid.float() if weight is None else weight * valid
 
             spatial_weight = None  # combined spatial weight, built below for BCE only
 
@@ -2011,7 +2017,7 @@ class instance_segmentation_loss:
 
         loss = self.weight * loss
         for w, fn in self.extra_losses:
-            loss = loss + w * fn(y_pred, y_true)
+            loss = loss + w * fn(_y_pred, y_true)
         return loss
 
 def detection_metrics(
@@ -3641,62 +3647,6 @@ class CycleGanLoss(nn.Module):
         return 0.5 * self.r1_gamma * penalty
 
 
-class WeightedBCEAffinityLoss(nn.Module):
-    """Foreground/background-balanced BCE on affinity logits, via :func:`weight_binary_ratio`."""
-
-    def __init__(self, class_rebalance_within_channels: bool = True, ignore_index: Optional[int] = None):
-        """
-        Initialize the weighted BCE affinity loss.
-
-        Parameters
-        ----------
-        class_rebalance_within_channels : bool, optional
-            True: weight_binary_ratio computed per affinity channel. False: pooled across all
-            channels (old behavior, kept for reproducibility).
-
-        ignore_index : int, optional
-            Target value excluded from the loss.
-        """
-        super().__init__()
-        self.bce = nn.BCEWithLogitsLoss(reduction="none")
-        self.class_rebalance_within_channels = class_rebalance_within_channels
-        self.ignore_index = ignore_index
-
-    def forward(self, pred_logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """
-        Compute the weighted BCE loss.
-
-        Parameters
-        ----------
-        pred_logits : torch.Tensor
-            Raw (pre-sigmoid) affinity logits, ``(B, C, ...)``.
-
-        target : torch.Tensor
-            GT affinities (0/1), same shape as ``pred_logits``.
-
-        Returns
-        -------
-        loss : torch.Tensor
-            Scalar loss.
-        """
-        valid = None
-        if self.ignore_index is not None:
-            valid = target != self.ignore_index
-            target = target.masked_fill(~valid, 0)
-        loss = self.bce(pred_logits.float(), target.float())
-        if self.class_rebalance_within_channels:
-            weight = torch.ones_like(target, dtype=torch.float32)
-            for c in range(target.shape[1]):
-                weight[:, c : c + 1] = weight_binary_ratio(
-                    target[:, c : c + 1], None if valid is None else valid[:, c : c + 1]
-                ).float()
-        else:
-            weight = weight_binary_ratio(target, valid).float()
-        if valid is not None:
-            weight = weight * valid
-        return (loss * weight).sum() / weight.sum().clamp_min(1.0)
-
-
 def _soft_erode(img: torch.Tensor, kernel_size: Sequence[int]) -> torch.Tensor:
     """Soft erosion: min of 1D min-pools along each axis whose ``kernel_size`` is > 1, 2D or 3D."""
     pool = F.max_pool2d if img.dim() == 4 else F.max_pool3d
@@ -3715,7 +3665,7 @@ def _soft_dilate(img: torch.Tensor, kernel_size: Sequence[int]) -> torch.Tensor:
     return pool(img, tuple(kernel_size), stride=1, padding=tuple(k // 2 for k in kernel_size))
 
 
-def _soft_skeletonize(img: torch.Tensor, iters: int = 5, kernel_size: Optional[Sequence[int]] = None) -> torch.Tensor:
+def _soft_skeletonize(img: torch.Tensor, iters: int = 10, kernel_size: Optional[Sequence[int]] = None) -> torch.Tensor:
     """
     Iterative soft skeletonization (Shit et al., clDice), 2D or 3D.
 
@@ -3764,10 +3714,11 @@ class CLDiceComponentPenaltyLoss(nn.Module):
 
     def __init__(
         self,
-        cl_iters: int = 5,
+        cl_iters: int = 10,
         smooth: float = 1.0,
         threshold: float = 0.5,
         component_weight: float = 1.0,
+        start_epoch: int = 0,
         ignore_index: Optional[int] = None,
         semantic: bool = False,
         kernel_size: Optional[Sequence[int]] = None,
@@ -3791,6 +3742,9 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         component_weight : float, optional
             Weight applied to the spurious-component penalty term relative to clDice.
 
+        start_epoch : int, optional
+            Epoch from which the loss is used in training (it is always computed in validation).
+
         ignore_index : int, optional
             Target value marking ignored entries; voxels with any ignored channel are zeroed in both
             membrane maps.
@@ -3811,9 +3765,15 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         self.smooth = smooth
         self.threshold = threshold
         self.component_weight = component_weight
+        self.start_epoch = start_epoch
+        self.epoch = 0
         self.semantic = semantic
         self.kernel_size = kernel_size
         self.channels = channels
+
+    def set_epoch(self, epoch: int):
+        """Set the current epoch (see ``start_epoch``)."""
+        self.epoch = int(epoch)
 
     def _membrane_prob(self, affinity_prob: torch.Tensor) -> torch.Tensor:
         """Derive a single-channel membrane probability from multi-channel affinity probabilities."""
@@ -3826,17 +3786,10 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         pred_np = (membrane_pred.detach().cpu().numpy() > self.threshold)
         true_np = (membrane_true.detach().cpu().numpy() > self.threshold)
         penalty_weight = np.zeros_like(pred_np, dtype=np.float32)
-
         for b in range(pred_np.shape[0]):
-            pred_bin = pred_np[b, 0]
-            true_bin = true_np[b, 0]
-            labeled, n = ndi.label(pred_bin)
-            if n == 0:
-                continue
-            for lbl in range(1, n + 1):
-                comp_mask = labeled == lbl
-                if not (comp_mask & true_bin).any():
-                    penalty_weight[b, 0][comp_mask] = 1.0
+            labeled, _ = ndi.label(pred_np[b, 0])
+            spurious = ~np.isin(labeled, np.unique(labeled[true_np[b, 0]])) & (labeled > 0)
+            penalty_weight[b, 0][spurious] = 1.0
 
         weight_t = torch.from_numpy(penalty_weight).to(membrane_pred.device, membrane_pred.dtype)
         if weight_t.sum() == 0:
@@ -3861,6 +3814,8 @@ class CLDiceComponentPenaltyLoss(nn.Module):
         loss : torch.Tensor
             Scalar loss (clDice + ``component_weight`` * spurious-component penalty).
         """
+        if torch.is_grad_enabled() and self.epoch < self.start_epoch:
+            return torch.zeros((), device=target.device)
         if len(split_outputs(pred_logits)) > 1:
             return deep_supervision_loss(self, pred_logits, target)
         if isinstance(pred_logits, dict):

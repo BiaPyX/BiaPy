@@ -240,6 +240,7 @@ class Semantic_Segmentation_Workflow(Base_Workflow):
                 ignore_index=ignore_index,
                 semantic=True,
                 kernel_size=self.cfg.LOSS.CLDICE.KERNEL_SIZE,
+                start_epoch=int(self.cfg.LOSS.CLDICE.START_FRACTION * self.cfg.TRAIN.EPOCHS),
             )
             semantic_loss = WeightedCompositeLoss([(1.0, semantic_loss), (cldice_w, cldice)])
 
