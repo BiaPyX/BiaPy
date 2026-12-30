@@ -1224,7 +1224,7 @@ class Instance_Segmentation_Workflow(CellposeTestPhaseMixin, Base_Workflow):
         if self.cfg.TEST.POST_PROCESSING.REPARE_LARGE_BLOBS_SIZE != -1:
             if self.cfg.PROBLEM.NDIM == "2D":
                 pred_labels = pred_labels[0]
-            pred_labels = repare_large_blobs(pred_labels[0], self.cfg.TEST.POST_PROCESSING.REPARE_LARGE_BLOBS_SIZE)
+            pred_labels = repare_large_blobs(pred_labels, self.cfg.TEST.POST_PROCESSING.REPARE_LARGE_BLOBS_SIZE)
             if self.cfg.PROBLEM.NDIM == "2D":
                 pred_labels = np.expand_dims(pred_labels, 0)
 
