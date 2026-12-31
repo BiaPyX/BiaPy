@@ -171,14 +171,21 @@ class MembraneRepairGeneratorMixin:
         Cutmix and Noise2Void support (present in the base ``__getitem__``) are dropped here --
         neither applies to membrane repair.
         """
+        force_foreground = None
+        if isinstance(index, (tuple, list)):
+            index, force_foreground = int(index[0]), bool(index[1])
         _rng_state = None
         if self.val:
             _seed = (int(self.seed) + index) % (2**31 - 1)
             _rng_state = (np.random.get_state(), random.getstate())
             random.seed(_seed)
             np.random.seed(_seed)
+        elif self.balance_cum_weights is not None:
+            index = random.choices(range(self.real_length), cum_weights=self.balance_cum_weights)[0]
+        if force_foreground is None and self.class_locations is not None and self.foreground_oversampling:
+            force_foreground = np.random.uniform() < self.foreground_oversampling["percent"]
 
-        img, mask = self.load_sample(index, geom_enlarge=True)
+        img, mask = self.load_sample(index, geom_enlarge=True, force_foreground=bool(force_foreground))
         img, mask = self.apply_transform(
             img, mask, e_im=None, e_mask=None,
             sample_resolution=self.resolution_for_affinities(index),

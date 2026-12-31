@@ -53,16 +53,13 @@ import torch.distributed as dist
 from biapy.utils.misc import is_main_process, get_rank, get_world_size, os_walk_clean, is_dist_avail_and_initialized
 from biapy.data.data_3D_manipulation import (
     load_3D_efficient_files,
-    load_img_part_from_efficient_file,
     order_dimensions,
     read_chunked_data,
     read_chunked_nested_data,
     looks_like_hdf5,
     pick_chunks,
-    insert_patch_in_efficient_file,
 )
-from biapy.data.ome_zarr import image_info, resolve_axes, ngff_axes_order, create_image, default_chunks, output_scale
-from biapy.data.chunked_writer import ChunkedZarrWriter
+from biapy.data.ome_zarr import resolve_axes, ngff_axes_order, create_image, default_chunks, output_scale
 from biapy.data.data_manipulation import (
     read_img_as_ndarray,
     read_points_csv,
@@ -137,39 +134,6 @@ def cellpose_diameter_stats(instance_labels: NDArray, is_3d: bool = False) -> Di
     vals, counts = np.unique(lab.astype(np.int64), return_counts=True)
     counts = counts[vals != 0].astype(np.float64)
     return {"diameter": cellpose_diameter_from_areas(counts, is_3d), "n_objects": int(counts.size)}
-
-
-def save_cellpose_diameter_stats(stats: Dict, channels_dir: str, split: str):
-    """
-    Write per-image Cellpose diameter stats to a per-rank JSON shard.
-
-    Only used by :func:`create_instance_channels`'s synapse-detection path (``PROBLEM.INSTANCE_SEG.TYPE
-    == "synapses"``), which still caches its (whole-file, point-annotation-based) channel creation to
-    disk -- see that function's module-level notes. Regular instance-seg diameters are computed
-    on the fly by :func:`compute_cellpose_diameters` instead, with no disk round-trip.
-
-    The JSON is written to the **parent** of ``channels_dir`` (not inside it), because BiaPy expects
-    the instance-channels folder to contain only images. The ``split`` (``"train"``/``"val"``/
-    ``"test"``) is encoded in the filename so the train/val/test shards do not collide when their
-    channel folders share a parent. Per-rank shards avoid write races when the channels are created
-    with several processes.
-
-    Parameters
-    ----------
-    stats : dict
-        Mapping of image basename -> ``{"diameter": float, "n_objects": int}``.
-    channels_dir : str
-        Directory where the instance-channel masks (flows) are stored. The JSON goes to its parent.
-    split : str
-        Data split the stats belong to (``"train"``, ``"val"`` or ``"test"``); encoded in the filename.
-    """
-    if not stats or not channels_dir:
-        return
-    parent = os.path.dirname(os.path.normpath(channels_dir))
-    os.makedirs(parent, exist_ok=True)
-    fname = os.path.join(parent, "cellpose_diameters_{}_rank{}.json".format(split, get_rank()))
-    with open(fname, "w") as f:
-        json.dump(stats, f, indent=2)
 
 
 def _cellpose_diameter_for_efficient_file(dfile, path_in_zarr: Optional[str], is_3d: bool) -> float:
@@ -510,7 +474,7 @@ def set_test_file_resolutions(cfg: CN, X_test) -> None:
 
 def create_instance_channels(cfg: CN, data_type: str = "train"):
     """
-    Create training and validation new data with appropiate channels based on ``PROBLEM.INSTANCE_SEG.DATA_CHANNELS`` for instance segmentation.
+    Create the target channels (``PROBLEM.INSTANCE_SEG.DATA_CHANNELS``) of synapse detection from Zarr/H5 files.
 
     Parameters
     ----------
@@ -518,290 +482,43 @@ def create_instance_channels(cfg: CN, data_type: str = "train"):
         Configuration.
 
     data_type: str, optional
-        Wheter to create training or validation instance channels.
+        Data to create the channels from: ``"train"``, ``"val"`` or ``"test"``.
     """
     assert data_type in ["train", "val", "test"]
-    tag = data_type.upper()
+    data = getattr(cfg.DATA, data_type.upper())
+    data_path = data.PATH if data.INPUT_ZARR_MULTIPLE_DATA else data.GT_PATH
+    _, folders, files = next(os_walk_clean(data_path), (None, [], []))
+    img_files = [x for x in folders if ".zarr" in x or ".n5" in x] or [x for x in files if looks_like_hdf5(x)]
+    if not img_files:
+        raise ValueError("Synapse detection is only available for 3D Zarr/H5 data so please check your data in {}".format(data_path))
 
-    # Checking if the user inputted Zarr/H5 files
-    if getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA:
-        data_path = getattr(cfg.DATA, tag).PATH
-        try:
-            zarr_files = next(os_walk_clean(data_path))[1]
-        except (StopIteration, FileNotFoundError, NotADirectoryError):
-            raise ValueError("No Zarr/N5 files found in the input path: {}".format(data_path))
-        try:
-            h5_files = next(os_walk_clean(data_path))[2]
-        except (StopIteration, FileNotFoundError, NotADirectoryError):
-            raise ValueError("No H5 files found in the input path: {}".format(data_path))
-    else:
-        data_path = getattr(cfg.DATA, tag).GT_PATH
-        try:
-            zarr_files = next(os_walk_clean(data_path))[1]
-            h5_files = next(os_walk_clean(data_path))[2]
-        except (StopIteration, FileNotFoundError, NotADirectoryError):
-            raise ValueError("No Zarr/N5 or H5 files found in the GT path: {}".format(data_path))
-
-    # Find patches info so we can iterate over them to create the instance mask
-    working_with_zarr_h5_files = False
-    if (
-        cfg.PROBLEM.NDIM == "3D"
-        and (len(zarr_files) > 0 and any(True for x in [".zarr", ".n5"] if x in zarr_files[0]))
-        or (len(h5_files) > 0 and looks_like_hdf5(h5_files[0]))
-    ):
-        working_with_zarr_h5_files = True
-        # Check if the raw images and labels are within the same file
-        data_path = getattr(cfg.DATA, tag).GT_PATH
-        path_to_gt_data = None
-        if getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA:
-            data_path = getattr(cfg.DATA, tag).PATH
-            if cfg.PROBLEM.INSTANCE_SEG.TYPE == "synapses":
-                path_to_gt_data = getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_RAW_PATH
-            else:
-                path_to_gt_data = getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_GT_PATH
-
-        if len(zarr_files) > 0 and any(True for x in [".zarr", ".n5"] if x in zarr_files[0]):
-            print("Working with Zarr files . . .")
-            img_files = [os.path.join(data_path, x) for x in zarr_files]
-        elif len(h5_files) > 0 and looks_like_hdf5(h5_files[0]):
-            print("Working with H5 files . . .")
-            img_files = [os.path.join(data_path, x) for x in h5_files]
-
-        Y, Y_total_patches = load_3D_efficient_files(
-            img_files,
-            input_axes=getattr(cfg.DATA, tag).INPUT_IMG_AXES_ORDER,
-            crop_shape=cfg.DATA.PATCH_SIZE,
-            overlap=getattr(cfg.DATA, tag).OVERLAP,
-            padding=getattr(cfg.DATA, tag).PADDING,
-            data_within_zarr_path=path_to_gt_data,
-            use_ome_metadata=not cfg.DATA.OME_ZARR.IGNORE_METADATA,
-        )
-        zarr_data_information = {
-            "raw_data_path": getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_RAW_PATH,
-            "axes_order": getattr(cfg.DATA, tag).INPUT_IMG_AXES_ORDER,
-            "z_axe_pos": getattr(cfg.DATA, tag).INPUT_IMG_AXES_ORDER.index("Z"),
-            "y_axe_pos": getattr(cfg.DATA, tag).INPUT_IMG_AXES_ORDER.index("Y"),
-            "x_axe_pos": getattr(cfg.DATA, tag).INPUT_IMG_AXES_ORDER.index("X"),
-            "id_path": getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_ID_PATH,
-            "partners_path": getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_PARTNERS_PATH,
-            "locations_path": getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_LOCATIONS_PATH,
-            "resolution_path": getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_RESOLUTION_PATH,
+    Y, _ = load_3D_efficient_files(
+        [os.path.join(data_path, x) for x in img_files],
+        input_axes=data.INPUT_IMG_AXES_ORDER,
+        crop_shape=cfg.DATA.PATCH_SIZE,
+        overlap=data.OVERLAP,
+        padding=data.PADDING,
+        data_within_zarr_path=data.INPUT_ZARR_MULTIPLE_DATA_RAW_PATH if data.INPUT_ZARR_MULTIPLE_DATA else None,
+        use_ome_metadata=not cfg.DATA.OME_ZARR.IGNORE_METADATA,
+    )
+    synapse_channel_creation(
+        data_info=Y,
+        zarr_data_information={
+            "raw_data_path": data.INPUT_ZARR_MULTIPLE_DATA_RAW_PATH,
+            "axes_order": data.INPUT_IMG_AXES_ORDER,
+            "z_axe_pos": data.INPUT_IMG_AXES_ORDER.index("Z"),
+            "y_axe_pos": data.INPUT_IMG_AXES_ORDER.index("Y"),
+            "x_axe_pos": data.INPUT_IMG_AXES_ORDER.index("X"),
+            "id_path": data.INPUT_ZARR_MULTIPLE_DATA_ID_PATH,
+            "partners_path": data.INPUT_ZARR_MULTIPLE_DATA_PARTNERS_PATH,
+            "locations_path": data.INPUT_ZARR_MULTIPLE_DATA_LOCATIONS_PATH,
+            "resolution_path": data.INPUT_ZARR_MULTIPLE_DATA_RESOLUTION_PATH,
             "ome_version": cfg.DATA.OME_ZARR.VERSION,
-        }
-
-    else:
-        if cfg.PROBLEM.INSTANCE_SEG.TYPE == "synapses":
-            raise ValueError("Synapse detection is only available for 3D Zarr/H5 data so please check your data in {}".format(data_path))
-        Y = next(os_walk_clean(getattr(cfg.DATA, tag).GT_PATH))[2]
-    del zarr_files, h5_files
-
-    print("Creating Y_{} channels . . .".format(data_type))
-    # Create the mask patch by patch (Zarr/H5)
-    if working_with_zarr_h5_files and isinstance(Y, dict):
-        if "D" in cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS:
-            dtype_str = "float32"
-            raise ValueError("Currently distance creation using Zarr by chunks is not implemented.")
-        else:
-            dtype_str = "uint8"
-
-        # For synapses the process of the channel creation is different: not patch by patch but paiting each post-synaptic
-        # points for each pre-synaptic point
-        if cfg.PROBLEM.INSTANCE_SEG.TYPE == "synapses" and len(Y) > 0:
-            synapse_channel_creation(
-                data_info=Y,
-                zarr_data_information=zarr_data_information,
-                savepath=getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR,
-                mode=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS,
-                channel_extra_opts=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_EXTRA_OPTS[0],
-            )
-        else:  # regular instances, not synapses
-            mask = None
-            fid_mask = None
-            imgfile = None
-            last_parallel_file = None
-            rank = get_rank()
-            world_size = get_world_size()
-            N = len(Y)
-            it = range(rank, N, world_size)
-            # Per-image Cellpose diameter stats, accumulated patch by patch. Because a cell can span
-            # several patches, its voxel count is summed per (file, label) and the diameter is
-            # computed per file at the end. Only needed when flow channels are produced.
-            compute_diam = any(ch in cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS for ch in ("Gv", "Gh", "Gz"))
-            file_label_counts = {}
-            for i in tqdm(it, disable=not is_main_process()):
-                # Extract the patch to process
-                patch_coords = Y[i]["patch_coords"]
-                img = load_img_part_from_efficient_file(
-                    Y[i]["filepath"],
-                    patch_coords,
-                    data_axes_order=Y[i]["axes"],
-                    data_path=getattr(cfg.DATA, tag).INPUT_ZARR_MULTIPLE_DATA_GT_PATH,
-                )
-                if img.ndim == 3:
-                    img = np.expand_dims(img, -1)
-
-                # Accumulate per-(file, label) voxel counts from the raw instance labels of this patch
-                # (before they are encoded into channels below).
-                if compute_diam:
-                    fbase = os.path.basename(Y[i]["filepath"])
-                    lbls, cnts = np.unique(img[..., 0].astype(np.int64), return_counts=True)
-                    lc = file_label_counts.setdefault(fbase, {})
-                    for lb, cnt in zip(lbls.tolist(), cnts.tolist()):
-                        if lb != 0:
-                            lc[lb] = lc.get(lb, 0) + int(cnt)
-
-                # Create the instance mask
-                if cfg.DATA.N_CLASSES > 2:
-                    if img.shape[-1] != 2:
-                        raise ValueError(
-                            "In instance segmentation, when 'DATA.N_CLASSES' are more than 2 labels need to have two channels, "
-                            "e.g. (256,256,2), containing the instance segmentation map (first channel) and classification map (second channel)."
-                        )
-                    else:
-                        class_channel = np.expand_dims(img[..., 1].copy(), -1)
-                else:
-                    if img.shape[-1] != 1:
-                        raise ValueError(
-                            "Expected instance segmentation GT images to have a single channel containing the instance labels, "
-                            "but got image with shape {} ({} channels). Check the image file: {}".format(img.shape, img.shape[-1], img.shape, img_path)
-                        )
-
-                img = labels_into_channels(
-                    img,
-                    mode=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS,
-                    channel_extra_opts=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_EXTRA_OPTS[0],
-                    save_dir=getattr(cfg.PATHS, tag + "_INSTANCE_CHANNELS_CHECK"),
-                )
-
-                if cfg.DATA.N_CLASSES > 2:
-                    img = np.concatenate([img, class_channel], axis=-1)
-
-                # Create the Zarr file where the mask will be placed
-                if mask is None or os.path.basename(Y[i]["filepath"]) != last_parallel_file:
-                    last_parallel_file = os.path.basename(Y[i]["filepath"])
-
-                    # Close last open H5 file
-                    if mask and isinstance(fid_mask, h5py.File):
-                        fid_mask.close()
-
-                    if path_to_gt_data:
-                        imgfile, data = read_chunked_nested_data(Y[i]["filepath"], path_to_gt_data)
-                    else:
-                        imgfile, data = read_chunked_data(Y[i]["filepath"])
-                    fname = os.path.join(getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR, os.path.basename(Y[i]["filepath"]))
-                    os.makedirs(getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR, exist_ok=True)
-
-                    is_h5 = looks_like_hdf5(fname)
-                    if is_h5:
-                        # Determine data shape
-                        # Same axes order as the OME-Zarr masks
-                        out_data_order = ngff_axes_order(Y[i]["axes"])
-                        sizes = dict(zip(Y[i]["axes"], data.shape), C=img.shape[-1])
-                        out_data_shape = tuple(int(sizes.get(a, 1)) for a in out_data_order)
-                        fname, _ = os.path.splitext(fname)
-                        fid_mask = h5py.File(fname + ".h5", "w")
-                        ds_kwargs = {
-                            "shape": out_data_shape,
-                            "dtype": dtype_str,
-                            "chunks": pick_chunks(out_data_shape, dtype_str, target_mb=4.0),
-                            "compression": "gzip",
-                            "compression_opts": 4,
-                            "shuffle": True
-                        }
-                        mask = fid_mask.create_dataset("data", **ds_kwargs)
-                    else:  # OME-Zarr image, with the voxel size of the labels
-                        mask = ChunkedZarrWriter(
-                            getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR,
-                            os.path.basename(Y[i]["filepath"]),
-                            data.shape,
-                            Y[i]["axes"],
-                            dtype_str,
-                            cfg.DATA.PATCH_SIZE[:3],
-                            source=image_info(Y[i]["filepath"], path_to_gt_data or ""),
-                            ome_version=cfg.DATA.OME_ZARR.VERSION,
-                        )
-
-                    # Close H5 file read for the data shape
-                    if isinstance(imgfile, h5py.File):
-                        imgfile.close()
-
-                    del data, fname
-
-                # Place the patch into the mask
-                if isinstance(mask, ChunkedZarrWriter):
-                    mask.insert(img, patch_coords)
-                else:
-                    insert_patch_in_efficient_file(mask, img, patch_coords, data_axes_order=out_data_order)
-
-            # Close last open H5 file
-            if mask and isinstance(imgfile, h5py.File):
-                imgfile.close()
-
-            # Compute the per-file diameter from the accumulated counts and persist it next to the
-            # flow representations.
-            if compute_diam and file_label_counts:
-                is_3d = cfg.PROBLEM.NDIM == "3D"
-                diam_stats = {
-                    fbase: {
-                        "diameter": cellpose_diameter_from_areas(list(lc.values()), is_3d),
-                        "n_objects": len(lc),
-                    }
-                    for fbase, lc in file_label_counts.items()
-                }
-                save_cellpose_diameter_stats(diam_stats, getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR, data_type)
-    else:
-        rank = get_rank()
-        world_size = get_world_size()
-        N = len(Y)
-        it = range(rank, N, world_size)
-        # Per-image Cellpose diameter stats, only needed when flow channels are produced.
-        compute_diam = any(ch in cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS for ch in ("Gv", "Gh", "Gz"))
-        diam_stats = {}
-        for i in tqdm(it, disable=not is_main_process()):
-            img_path = os.path.join(getattr(cfg.DATA, tag).GT_PATH, Y[i])
-            img = read_img_as_ndarray(img_path, is_3d=not cfg.PROBLEM.NDIM == "2D")
-
-            # Measure the cell diameter from the raw instance labels (before they are encoded into
-            # channels) so training can rescale each image to ~DIAM_MEAN pixels, as Cellpose does.
-            if compute_diam:
-                diam_stats[Y[i]] = cellpose_diameter_stats(img, is_3d=(cfg.PROBLEM.NDIM == "3D"))
-
-            if cfg.DATA.N_CLASSES > 2:
-                if img.shape[-1] != 2:
-                    raise ValueError(
-                        "In instance segmentation, when 'DATA.N_CLASSES' are more than 2 labels need to have two channels, "
-                        "e.g. (256,256,2), containing the instance segmentation map (first channel) and classification map "
-                        "(second channel)."
-                    )
-                class_channel = np.expand_dims(img[..., 1].copy(), -1)
-            else:
-                if img.shape[-1] != 1:
-                    raise ValueError(
-                        "Expected instance segmentation GT images to have a single channel containing the instance labels, "
-                        "but got image with shape {} ({} channels). Check the image file: {}".format(img.shape, img.shape[-1], img.shape, img_path)
-                    )
-
-            img = labels_into_channels(
-                img,
-                mode=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS,
-                channel_extra_opts=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_EXTRA_OPTS[0],
-                save_dir=getattr(cfg.PATHS, tag + "_INSTANCE_CHANNELS_CHECK"),
-            )
-
-            if cfg.DATA.N_CLASSES > 2:
-                img = np.concatenate([img, class_channel], axis=-1)
-
-            save_tif(
-                np.expand_dims(img, 0),
-                data_dir=getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR,
-                filenames=[Y[i]],
-                verbose=False,
-            )
-
-        # Persist the per-image Cellpose diameter stats next to the flow representations so that
-        # subsequent runs can rescale each image to ~DIAM_MEAN pixels during training.
-        if compute_diam:
-            save_cellpose_diameter_stats(diam_stats, getattr(cfg.DATA, tag).INSTANCE_CHANNELS_MASK_DIR, data_type)
+        },
+        savepath=data.INSTANCE_CHANNELS_MASK_DIR,
+        mode=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS,
+        channel_extra_opts=cfg.PROBLEM.INSTANCE_SEG.DATA_CHANNELS_EXTRA_OPTS[0],
+    )
 
 @njit(cache=True, nogil=True)
 def _extend_centers_2d(heat, y_c, x_c, ymed, xmed, n_iter):

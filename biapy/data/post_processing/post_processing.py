@@ -458,10 +458,11 @@ def connect_pre_post_synapse_points_by_distance(
     pre_points: NDArray,
     post_points_df: pd.DataFrame,
     post_points: NDArray,
-    out_dir: Optional[str] = None,
+    resolution: List[int | float],
+    out_file: str,
 ):
     """
-    Connect pre and post synaptic points by distance. For each pre point, find the closest post point and assign it as a synapse.
+    Connect pre and post synaptic points by distance: each post point is assigned to its closest pre point.
 
     Parameters
     ----------
@@ -473,8 +474,10 @@ def connect_pre_post_synapse_points_by_distance(
         DataFrame containing the post synaptic points information. Must have a column "post_id" with the unique identifier of each post point.
     post_points : NDArray
         Array containing the coordinates of the post synaptic points. Shape (N_post, 3) for 3D data or (N_post, 2) for 2D data.
-    out_dir : str, optional
-        Directory to save the output data into. If None, the output data will not be saved.
+    resolution : List of int/float
+        Resolution of the data, in ``(z,y,x)``, to measure the distances in physical units.
+    out_file : str
+        CSV file to save the connections into.
     """
     pre_post_mapping = {}
     pres, posts = [], []
@@ -485,7 +488,7 @@ def connect_pre_post_synapse_points_by_distance(
             pre_post_mapping[pre_ids[i]] = []
 
         # Match each post with a pre
-        distances = distance_matrix(post_points, pre_points)
+        distances = distance_matrix(np.array(post_points) * resolution, np.array(pre_points) * resolution)
         for i in range(len(post_points)):
             closest_pre_point = np.argmin(distances[i])
             closest_pre_point = pre_ids[closest_pre_point]
@@ -513,139 +516,7 @@ def connect_pre_post_synapse_points_by_distance(
             "post_id",
         ],
     )
-    if out_dir is not None:
-        pre_post_map_df.to_csv(
-            os.path.join(
-                out_dir,
-                "pre_post_mapping.csv",
-            ),
-            index=False,
-        )
-
-def create_synapses_from_point_probs(
-    data: NDArray,
-    channels: List[str],
-    point_creation_func: str = "peak_local_max",
-    min_th_to_be_peak: List[float] = [0.2],
-    min_distance: int=1,
-    min_sigma: int=5,
-    max_sigma: int=10,
-    num_sigma: int=2,
-    exclude_border: bool = False,
-    relative_th_value: bool = False,
-    out_dir: Optional[str] = None,
-    filenames: Optional[List[str]] = None,
-    verbose: bool = True,
-) -> Tuple[pd.DataFrame, NDArray, pd.DataFrame, NDArray]:
-    """
-    Create synapses pre/post points from the given ``data``.
-
-    Find more info regarding ``min_distance``, ``min_sigma`` and ``exclude_border`` arguments in 
-    `peak_local_max <https://scikit-image.org/docs/0.25.x/api/skimage.feature.html#skimage.feature.peak_local_max>`__ 
-    and `blob_log <https://scikit-image.org/docs/0.25.x/api/skimage.feature.html#skimage.feature.blob_log>`__ 
-    functions.  
-    
-    Parameters
-    ----------
-    data : 4D Numpy array
-        Data to extract synapse points from. E.g. ``(397, 1450, 2000, 2)``.
-
-    channels : List of str
-        Channel type used.
-
-    point_creation_func : str, optional
-        Function to be used in the pre/post point creation. Options: ["peak_local_max", "blob_log"]
-    
-    min_th_to_be_peak : List of float, optional
-        Minimum values for each channel in ``data`` to be used as the minimum when creating the points. 
-        
-    min_distance : int, optional
-        The minimal allowed distance separating peaks. To find the maximum number of peaks, use ``min_distance=1``.
-
-    min_sigma : int, optional
-        The minimum standard deviation for Gaussian kernel. Keep this low to detect smaller blobs. The standard deviations
-        of the Gaussian filter are given for each axis as a sequence, or as a single number, in which case it is equal for
-        all axes.
-        
-    max_sigma : int, optional
-        The maximum standard deviation for Gaussian kernel. Keep this high to detect larger blobs. The standard deviations 
-        of the Gaussian filter are given for each axis as a sequence, or as a single number, in which case it is equal for 
-        all axes.
-
-    num_sigma : int, optional
-        The number of intermediate values of standard deviations to consider between ``min_sigma`` and ``max_sigma``.
-
-    exclude_border: bool, optional
-        To exclude border-pixels of the border of the image.
-
-    relative_th_value : bool, optional
-        To use ``min_th_to_be_peak`` as a relative threshold to the maximum value, i.e. ``threshold_rel`` is set instead of 
-        ``threshold_abs`` in the ``peak_local_max`` or ``blob_log`` call. 
-
-    out_dir : str, optional
-        Directory to save the output data into. If None, the output data will not be saved.
-
-    filenames : List of str, optional
-        List of filenames to save the output data into. If None, the output data will not be saved. E.g. ``["pred_points.tif"]``.
-    
-    verbose : bool, optional
-        Whether to print the progress of the function or not.
-    
-    Returns
-    -------
-    Tuple[pd.DataFrame, NDArray, pd.DataFrame, NDArray]
-        pre_points_df: DataFrame with pre points.
-        pre_points: Array with pre points.
-        post_points_df: DataFrame with post points.
-        post_points: Array with post points.
-        
-    """
-    if not (all(ch in channels for ch in ["F_pre", "F_post"]) and len(channels) == 2):
-        raise NotImplementedError("For now, only 'F_pre' + 'F_post' channels are supported.")
-
-    F_pre_pos = channels.index("F_pre")
-    F_post_pos = channels.index("F_post")
-    pre_points_df, pre_points = extract_points_in_predictions(
-        data=data[..., F_pre_pos], 
-        point_type="pre",
-        point_creation_func=point_creation_func,
-        min_th_to_be_peak=min_th_to_be_peak[F_pre_pos],
-        min_distance=min_distance,
-        min_sigma=min_sigma,
-        max_sigma=max_sigma,
-        num_sigma=num_sigma,
-        exclude_border=exclude_border,
-        relative_th_value=relative_th_value,
-        out_dir=out_dir,
-        filenames=filenames,
-        verbose=verbose,
-    )
-    post_points_df, post_points = extract_points_in_predictions(
-        data=data[..., F_post_pos], 
-        point_type="post",
-        point_creation_func=point_creation_func,
-        min_th_to_be_peak=min_th_to_be_peak[F_post_pos], 
-        min_distance=min_distance,
-        min_sigma=min_sigma,
-        max_sigma=max_sigma,
-        num_sigma=num_sigma,
-        exclude_border=exclude_border,
-        relative_th_value=relative_th_value,
-        out_dir=out_dir,
-        filenames=filenames,
-        verbose=verbose,
-    )
-
-    connect_pre_post_synapse_points_by_distance(
-        pre_points_df=pre_points_df,
-        pre_points=pre_points,
-        post_points_df=post_points_df,
-        post_points=post_points,
-        out_dir=out_dir,
-    )
-
-    return pre_points_df, pre_points, post_points_df, post_points
-
+    pre_post_map_df.to_csv(out_file, index=False)
 
 def extract_points_in_predictions(
     data: NDArray,
@@ -856,7 +727,7 @@ def collect_point_type_csv_files(
     all_point_files = [x for x in all_pred_files if f"_{point_type}_points.csv" in x and "all_points.csv" not in x]
     all_dfs = []
 
-    # Collect pre dataframes 
+    # Collect the dataframes
     if len(all_point_files) > 0:
         for point_file in all_point_files:
             point_file_path = os.path.join(csv_dir, point_file)
@@ -869,10 +740,9 @@ def collect_point_type_csv_files(
     th_global = min_th_to_be_peak
     if len(all_dfs) > 0:
         point_df = pd.concat(all_dfs, ignore_index=True)
-        point_df.sort_values(by=["axis-0"])
 
         if th_type == "manual":
-            print(f"Using global threshold (pre-points): {th_global}")
+            print(f"Using global threshold ({point_type}-points): {th_global}")
         elif th_type == "relative":
             max_val = max(point_df["probability"])
             th_global = max_val*min_th_to_be_peak
@@ -899,204 +769,6 @@ def collect_point_type_csv_files(
         ])
 
     return {"df": point_df, "th": float(th_global)}
-
-def extract_synapse_connectivity(
-    filename: str, 
-    reuse_predictions: bool,
-    csv_dir: str, 
-    min_th_to_be_peak: float = 0.2,
-    th_type: str = "manual",
-    verbose: bool = True
-) -> Tuple[pd.DataFrame, NDArray, float,  pd.DataFrame, NDArray, float]:
-    """
-    Create global pre/post points CSV files from the local ones. If ``reuse_predictions`` is True, it will look for the already created global 
-    CSV files and load them instead of creating them again. It creates a mapping between pre and post points by assigning each post point to the 
-    closest pre point. The output CSV files will contain the pre/post points and their corresponding probabilities, as well as a mapping CSV file 
-    that contains the pre/post point ids.
-
-    Parameters
-    ----------
-    filename: str
-        Base filename to look for in the CSV directory (without the extension). E.g. "pred_points".
-
-    reuse_predictions: bool
-        Whether to reuse the already created pre/post points CSV files.
-
-    csv_dir: str
-        Directory where the predicted points CSV files are located and where the output CSV files will be saved.
-
-    min_th_to_be_peak: float, optional
-        Minimum threshold to be considered a peak when creating the pre/post points. If ``th_type`` is "relative", 
-        this value will be multiplied by the maximum probability value in the predicted points to get the actual threshold.
-
-    th_type: str, optional
-        Type of threshold to be used when creating the pre/post points. Options: ["manual", "relative"]. If "manual",
-        the ``min_th_to_be_peak`` value will be used as the actual threshold. If "relative", the ``min_th_to_be_peak`` 
-        value will be multiplied by the maximum probability value in the predicted points to get the actual threshold.
-
-    verbose: bool, optional
-        Whether to print the progress of the function or not.   
-
-    Returns
-    -------
-    Tuple[pd.DataFrame, NDArray, float,  pd.DataFrame, NDArray, float]
-        pre_points_df: DataFrame with pre points.
-        pre_points: Array with pre points.  
-        pre_th: Threshold used for pre points.
-        post_points_df: DataFrame with post points.
-        post_points: Array with post points.
-        post_th: Threshold used for post points.
-    """
-    # In this case we need only to merge all local points so it will be done by the main thread. The rest will wait
-    pre_points_df, post_points_df, pre_post_map_df = None, None, None
-    if not reuse_predictions:
-        point_library = {}
-        for point_type in ["pre", "post"]:
-            point_library[point_type] = collect_point_type_csv_files(
-                filename=filename,
-                point_type=point_type,
-                csv_dir=csv_dir,
-                min_th_to_be_peak=min_th_to_be_peak,
-                th_type=th_type,
-            )
-
-        post_th_global = point_library["post"]["th"]
-        pre_th_global = point_library["pre"]["th"]
-
-        # Create coordinate arrays
-        pre_points, post_points = [], []
-        pre_points_df = point_library["pre"]["df"]
-        post_points_df = point_library["post"]["df"]
-        if pre_points_df is not None:
-            for coord in zip(pre_points_df["axis-0"], pre_points_df["axis-1"], pre_points_df["axis-2"]):
-                pre_points.append(list(coord))
-        if post_points_df is not None:
-            for coord in zip(post_points_df["axis-0"], post_points_df["axis-1"], post_points_df["axis-2"]):
-                post_points.append(list(coord))
-        pre_points = np.array(pre_points)
-        post_points = np.array(post_points)
-
-        pre_post_mapping = {}
-        pres, posts = [], []
-        if len(pre_points) > 0 and pre_points_df is not None and len(post_points) > 0 and post_points_df is not None:
-            pre_ids = pre_points_df["pre_id"].to_list()
-            if len(post_points) > 0 and post_points_df is not None:
-                post_ids = post_points_df["post_id"].to_list()
-            for i in range(len(pre_points)):
-                pre_post_mapping[pre_ids[i]] = []
-
-            # Match each post with a pre
-            distances = distance_matrix(post_points, pre_points)
-            for i in range(len(post_points)):
-                closest_pre_point = np.argmin(distances[i])
-                closest_pre_point = pre_ids[closest_pre_point]
-                pre_post_mapping[closest_pre_point].append(post_ids[i])
-
-            # Create pre/post lists so we can create the final dataframe
-            for i in pre_post_mapping.keys():
-                if len(pre_post_mapping[i]) > 0:
-                    for post_site in pre_post_mapping[i]:
-                        pres.append(i)
-                        posts.append(post_site)
-                else:
-                    # For those pre points that do not have any post points assigned just put a -1 value
-                    pres.append(i)
-                    posts.append(-1)
-        else:
-            if verbose:
-                if len(pre_points) == 0:
-                    print("No pre synaptic points found!")
-                if len(post_points) == 0:
-                    print("No post synaptic points found!")
-
-        if len(pres) > 0 and len(posts) > 0:
-            # Create a mapping dataframe
-            pre_post_map_df = pd.DataFrame(
-                zip(
-                    pres,
-                    posts,
-                ),
-                columns=[
-                    "pre_id",
-                    "post_id",
-                ],
-            )
-            pre_post_map_df.sort_values(by=["pre_id", "post_id"])
-            os.makedirs(csv_dir, exist_ok=True)
-            pre_post_map_df.to_csv(
-                os.path.join(
-                    csv_dir,
-                    filename+"_pre_post_mapping.csv",
-                ),
-                index=False,
-            )
-    else:        
-        # Read the dataframes
-        pre_points_df = pd.read_csv(
-            os.path.join(
-                csv_dir,
-                filename+"_pred_pre_locations.csv",
-            )
-        )
-        post_points_df = pd.read_csv(
-            os.path.join(
-                csv_dir,
-                filename+"_pred_post_locations.csv",
-            )
-        )
-        pre_post_map_df = pd.read_csv(
-            os.path.join(
-                csv_dir,
-                filename+"_pre_post_mapping.csv",
-            )
-        )
-
-        # Create coordinate arrays
-        pre_points, post_points = [], []
-        for coord in zip(pre_points_df["axis-0"], pre_points_df["axis-1"], pre_points_df["axis-2"]):
-            pre_points.append(list(coord))
-        for coord in zip(post_points_df["axis-0"], post_points_df["axis-1"], post_points_df["axis-2"]):
-            post_points.append(list(coord))
-        pre_points = np.array(pre_points)
-        post_points = np.array(post_points)
-
-        post_th_global = min_th_to_be_peak
-        pre_th_global = min_th_to_be_peak
-        if th_type == "manual":
-            print(f"Using global threshold (pre-points): {pre_th_global}")
-            print(f"Using global threshold (post-points): {post_th_global}")
-        elif th_type == "relative":
-            max_val = max(pre_points_df["probability"]) if len(pre_points_df) > 0 else 1
-            pre_th_global = max_val*min_th_to_be_peak
-            print(f"Using global threshold (pre-points): {pre_th_global} (max: {max_val})")
-            max_val = max(post_points_df["probability"]) if len(post_points_df) > 0 else 1
-            post_th_global = max_val*min_th_to_be_peak
-            print(f"Using global threshold (post-points): {post_th_global} (max: {max_val})")
-
-    if pre_points_df is None:
-        pre_points_df = pd.DataFrame(
-            columns=[
-                "pre_id",
-                "axis-0",
-                "axis-1",
-                "axis-2",
-                "probability",
-                "pre th",
-            ],
-        )
-    if post_points_df is None:
-        post_points_df = pd.DataFrame(
-            columns=[
-                "post_id",
-                "axis-0",
-                "axis-1",
-                "axis-2",
-                "probability",
-                "post th",
-            ],
-        )
-
-    return pre_points_df, pre_points, pre_th_global, post_points_df, post_points, post_th_global 
 
 def extract_synful_synapses(
     data: np.ndarray,
@@ -1920,75 +1592,30 @@ def remove_close_points_by_mask(
 
     neighbors = {}  # create dictionary of neighbors
     for i, j in pairs:  # iterate over all pairs
-        if i not in neighbors:
-            neighbors[i] = [j]
-        else:
-            neighbors[i].append(j)
-        if j not in neighbors:
-            neighbors[j] = [i]
-        else:
-            neighbors[j].append(i)
+        neighbors.setdefault(i, []).append(j)
+        neighbors.setdefault(j, []).append(i)
 
-    discard = []
-    keep = {}
-    for i in range(0, len(point_list)):
-        keep[i] = True
-
-    # Iterate over all the groups found
-    for item in neighbors.items():
-        group_of_points = item[1]
-        first_point = points[item[0]]
-        patch_coords = [
-            slice(first_point[0] - 1, first_point[0] + 1),
-            slice(first_point[1] - 1, first_point[1] + 1),
-            slice(first_point[2] - 1, first_point[2] + 1),
-        ]
-
-        # Determine the patch to extract
-        for i in range(len(group_of_points)):
-            point = points[group_of_points[i]]
-            patch_coords = [
-                slice(
-                    max(0, min(patch_coords[0].start - 1, point[0] - 1)),
-                    min(max(patch_coords[0].stop + 1, point[0] + 1), z_dim),
-                ),
-                slice(
-                    max(0, min(patch_coords[1].start - 1, point[1] - 1)),
-                    min(max(patch_coords[1].stop + 1, point[1] + 1), y_dim),
-                ),
-                slice(
-                    max(0, min(patch_coords[2].start - 1, point[2] - 1)),
-                    min(max(patch_coords[2].stop + 1, point[2] + 1), x_dim),
-                ),
-            ]
-        patch_coords += [slice(channel_to_look_into, channel_to_look_into + 1),]
-        patch_coords = tuple(patch_coords)
+    discard = set()
+    for i in sorted(neighbors):
+        if i in discard:
+            continue
+        # Patch containing the point and its neighbors
+        group = np.array([points[j] for j in [i] + neighbors[i]]).astype(int)
+        start = np.maximum(group.min(axis=0) - 1, 0)
+        stop = np.minimum(group.max(axis=0) + 2, (z_dim, y_dim, x_dim))
+        patch_coords = tuple(slice(a, b) for a, b in zip(start, stop))
+        patch_coords += (slice(channel_to_look_into, channel_to_look_into + 1),)
 
         # Extract the patch, binarize and apply connected-components
         patch = raw_predictions[order_dimensions(patch_coords, input_order="ZYXC", output_order=data_axes_order, default_value=0)]
-        patch = np.array(patch > bin_th, dtype=np.uint8).squeeze()
-        patch = label(patch)
+        patch = label(np.array(patch > bin_th, dtype=np.uint8).squeeze())
 
-        # Groups points by labels
-        labels_detected = {}
-        for point_id in group_of_points:
-            point_coord = points[point_id]
-            coord_in_patch = point_coord-[patch_coords[0].start,patch_coords[1].start, patch_coords[2].start]
-            label_of_point = patch[int(coord_in_patch[0]),int(coord_in_patch[1]),int(coord_in_patch[2])]
-            if label_of_point not in labels_detected:
-                labels_detected[label_of_point] = []
-            labels_detected[label_of_point].append(point_id)
-        
-        # TODO: Create a new point coord based on the mean values of all the points 
-        # Take only the first point in case more than one were grouped
-        for item in labels_detected.items():
-            for i in range(1,len(item[1])):
-                if item[1][i] in keep:
-                    del keep[item[1][i]]
-                    discard.append(item[1][i])
+        # Discard the neighbors in the same mask as the point
+        labels = patch[tuple((group - start).T)]
+        discard.update(j for j, lbl in zip(neighbors[i], labels[1:]) if lbl == labels[0])
 
     # points to keep
-    keep = list(keep.keys())
+    keep = [i for i in range(len(points)) if i not in discard]
     new_point_list = [list(points[i]) for i in keep]
     print("Final number of points: " + str(len(new_point_list)))
 

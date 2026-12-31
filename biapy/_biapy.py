@@ -467,11 +467,14 @@ class BiaPy:
         :meth:`update_config` calls it again to refresh that state. Expects a defrosted ``cfg``.
         """
         workflowname = str(self.cfg.PROBLEM.TYPE).lower()
-        # Membrane repair lives in its own module (Membrane_Repair_Workflow, an Instance_Segmentation_Workflow).
-        if self.cfg.PROBLEM.TYPE == "INSTANCE_SEG" and self.cfg.PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE:
-            workflowname = "membrane_repair"
-        if self.cfg.PROBLEM.TYPE == "INSTANCE_SEG" and self.cfg.PROBLEM.TRACKING.ENABLE:
-            workflowname = "tracking"
+        # INSTANCE_SEG variants with their own module, all of them an Instance_Segmentation_Workflow
+        if self.cfg.PROBLEM.TYPE == "INSTANCE_SEG": 
+            if self.cfg.PROBLEM.INSTANCE_SEG.MEMBRANE_REPAIR.ENABLE:
+                workflowname = "membrane_repair"
+            elif self.cfg.PROBLEM.INSTANCE_SEG.TYPE == "synapses":
+                workflowname = "synapse_detection"
+            elif self.cfg.PROBLEM.TRACKING.ENABLE:
+                workflowname = "tracking"
         mdl = importlib.import_module("biapy.engine." + workflowname)
         names = [x for x in mdl.__dict__ if not x.startswith("_")]
         globals().update({k: getattr(mdl, k) for k in names})

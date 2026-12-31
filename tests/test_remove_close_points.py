@@ -42,3 +42,17 @@ def test_by_mask_fractional_resolution():
     kept = remove_close_points_by_mask(points, 1, pred, 0.5, resolution=[1, 0.25, 0.25], channel_to_look_into=0)
 
     assert np.array_equal(kept, points)
+
+
+def test_by_mask_only_merges_points_in_the_same_blob():
+    """Two pairs of close points: one in a single blob and the other in two."""
+    points = np.array([[2, 5, 5], [2, 9, 5], [2, 25, 5], [2, 29, 5]])
+    pred = np.zeros((5, 40, 10, 1), dtype=np.float32)
+    pred[2, 4:11, 4:7] = pred[2, 24:27, 4:7] = pred[2, 28:31, 4:7] = 1
+
+    kept, dropped = remove_close_points_by_mask(
+        points, 5, pred, 0.5, resolution=[1, 1, 1], channel_to_look_into=0, return_drops=True
+    )
+
+    assert np.array_equal(kept, points[[0, 2, 3]])
+    assert dropped == [1]
