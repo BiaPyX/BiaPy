@@ -2442,29 +2442,8 @@ def find_neighbors(
     neighbors  : list of ints
         Neighbors instance ids of the given label.
     """
-    list_of_neighbors = []
-    label_points = np.where((img == label) > 0)
-    if img.ndim == 3:
-        for p in range(len(label_points[0])):
-            coord = [label_points[0][p], label_points[1][p], label_points[2][p]]
-            for i in range(-neighbors, neighbors + 1):
-                for j in range(-neighbors, neighbors + 1):
-                    for k in range(-neighbors, neighbors + 1):
-                        z = min(max(coord[0] + i, 0), img.shape[0] - 1)
-                        y = min(max(coord[1] + j, 0), img.shape[1] - 1)
-                        x = min(max(coord[2] + k, 0), img.shape[2] - 1)
-                        if img[z, y, x] not in list_of_neighbors and img[z, y, x] != label and img[z, y, x] != 0:
-                            list_of_neighbors.append(img[z, y, x])
-    else:
-        for p in range(len(label_points[0])):
-            coord = [label_points[0][p], label_points[1][p]]
-            for i in range(-neighbors, neighbors + 1):
-                for j in range(-neighbors, neighbors + 1):
-                    y = min(max(coord[0] + i, 0), img.shape[0] - 1)
-                    x = min(max(coord[1] + j, 0), img.shape[1] - 1)
-                    if img[y, x] not in list_of_neighbors and img[y, x] != label and img[y, x] != 0:
-                        list_of_neighbors.append(img[y, x])
-    return list_of_neighbors
+    around = dilation(img == label, np.ones((2 * neighbors + 1,) * img.ndim))
+    return [x for x in np.unique(img[around]) if x not in (0, label)]
 
 
 def repare_large_blobs(
@@ -2514,7 +2493,7 @@ def repare_large_blobs(
                 patch = img[sy:fy, sx:fx].copy()
 
             inst_patches, inst_pixels = np.unique(patch, return_counts=True)
-            if len(inst_patches) > 2:
+            if np.count_nonzero(inst_patches) > 1:
                 neighbors = find_neighbors(patch, l)
 
                 # Merge neighbors with the big label
