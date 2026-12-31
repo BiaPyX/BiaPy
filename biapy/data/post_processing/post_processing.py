@@ -2533,7 +2533,7 @@ def repare_large_blobs(
                             pixels_in_patch = inst_pixels[neigbor_ind_in_patch]
                             # pixels outside the patch of that neighbor are greater than 30% means that probably it will
                             # represent another blob so do not merge
-                            if (props["area"][ind][0] - pixels_in_patch) / props["area"][ind][0] > 0.30:
+                            if (props["area"][ind] - pixels_in_patch) / props["area"][ind] > 0.30:
                                 contained_in_large_blob = False
                     else:
                         neig_sy, neig_fy = props["bbox-0"][ind], props["bbox-2"][ind]
@@ -2544,24 +2544,14 @@ def repare_large_blobs(
                     if contained_in_large_blob:
                         img[img == neighbors[i]] = l
 
-            # Fills holes
+            # Fills holes. A filled hole takes over any instance inside it
+            patch = img[sz:fz, sy:fy, sx:fx] if image3d else img[sy:fy, sx:fx]
+            blob = patch == l
             if image3d:
-                patch = img[sz:fz, sy:fy, sx:fx].copy()
+                for i in range(blob.shape[0]):
+                    patch[i][fill_voids.fill(blob[i]) > 0] = l
             else:
-                patch = img[sy:fy, sx:fx].copy()
-            only_label_patch = patch.copy()
-            only_label_patch[only_label_patch != l] = 0
-            if image3d:
-                for i in range(only_label_patch.shape[0]):
-                    only_label_patch[i] = fill_voids.fill(only_label_patch[i]) * l
-            else:
-                only_label_patch = fill_voids.fill(only_label_patch) * l
-            patch[patch == l] = 0
-            patch += only_label_patch
-            if image3d:
-                img[sz:fz, sy:fy, sx:fx] = patch
-            else:
-                img[sy:fy, sx:fx] = patch
+                patch[fill_voids.fill(blob) > 0] = l
     return img
 
 
